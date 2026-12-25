@@ -115,7 +115,7 @@ class StepMetricsAnalyzer(BaseAnalyzer):
             outside = [
                 index
                 for index, value in enumerate(data.fdk)
-                if abs(float(value) - ref_final) > band
+                if abs(float(value) - steady_state_value) > band
             ]
             if outside and outside[-1] == count - 1:
                 settling_time = None
