@@ -402,7 +402,7 @@ def _resolve_icon_path(raw_path: str, *, base_dir: Path | None) -> Path:
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
         external = exe_dir / candidate
-        if external.exists():
+        if external.is_file():
             return external
         meipass = Path(getattr(sys, "_MEIPASS", exe_dir))
         return meipass / candidate
