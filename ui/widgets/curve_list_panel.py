@@ -31,6 +31,7 @@ _ROLE_ID = Qt.ItemDataRole.UserRole + 2
 _ROLE_CHANNEL_INDEX = Qt.ItemDataRole.UserRole + 3
 _ROLE_PREV_NAME = Qt.ItemDataRole.UserRole + 4
 _ROLE_FILE_PATH = Qt.ItemDataRole.UserRole + 5
+_ROLE_PATH_KEY = Qt.ItemDataRole.UserRole + 6
 
 
 class _CurveTreeView(QTreeView):
@@ -73,7 +74,10 @@ class CurveListPanel(QWidget):
         self._theme = theme or LIGHT_PALETTE
         self._bundle: StepAnalysisBundle | None = None
         self._display_names: dict[str, str] = {}
-        self._custom_names_by_path: dict[str, str] = {}
+        self._custom_names_by_path: dict[tuple[str, int], str] = {}
+        self._custom_visibility_by_path: dict[tuple[str, int], bool] = {}
+        self._custom_color_index_by_path: dict[tuple[str, int], int] = {}
+        self._series_path_keys: dict[str, tuple[str, int]] = {}
         self._series_index_map: dict[str, int] = {}
         self._visibility_map: dict[str, bool] = {}
         self._ref_visibility_map: dict[str, bool] = {}
@@ -143,13 +147,22 @@ class CurveListPanel(QWidget):
         *,
         preserve_overrides: bool = True,
     ) -> None:
-        """Populate ref groups and fdk curves from a StepAnalysisBundle."""
+        """Populate ref groups and fdk curves from a StepAnalysisBundle.
 
-        prev_names_by_id = dict(self._display_names) if preserve_overrides else {}
+        When ``preserve_overrides`` is True, user renames, visibility toggles, and
+        palette channel assignments are carried over strictly by exact
+        ``(series.file_path, occurrence_index)`` match and never by ``series_id``.
+        """
+
         prev_names_by_path = dict(self._custom_names_by_path) if preserve_overrides else {}
+        prev_vis_by_path = dict(self._custom_visibility_by_path) if preserve_overrides else {}
+        prev_color_by_path = (
+            dict(self._custom_color_index_by_path) if preserve_overrides else {}
+        )
 
         self._bundle = bundle
         self._display_names.clear()
+        self._series_path_keys.clear()
         self._series_index_map.clear()
         self._visibility_map.clear()
         self._ref_visibility_map.clear()
@@ -189,24 +202,43 @@ class CurveListPanel(QWidget):
 
             metric_names = {metric.series_id: metric.display_name for metric in bundle.metrics}
             used_names: set[str] = set()
+            used_color_indices: set[int] = set()
+            path_counts: dict[str, int] = {}
+
             for index, series in enumerate(bundle.series):
+                occ = path_counts.get(series.file_path, 0)
+                path_counts[series.file_path] = occ + 1
+                path_key = (series.file_path, occ)
+                self._series_path_keys[series.series_id] = path_key
+
                 default_name = metric_names.get(series.series_id, series.default_name)
                 resolved_name = default_name
                 if preserve_overrides:
-                    candidate = prev_names_by_path.get(
-                        series.file_path,
-                        prev_names_by_id.get(series.series_id),
-                    )
+                    candidate = prev_names_by_path.get(path_key)
                     if candidate and candidate not in used_names:
                         resolved_name = candidate
                 used_names.add(resolved_name)
 
+                color_index = index
+                if preserve_overrides and path_key in prev_color_by_path:
+                    preserved_idx = prev_color_by_path[path_key]
+                    if preserved_idx not in used_color_indices:
+                        color_index = preserved_idx
+                while color_index in used_color_indices:
+                    color_index += 1
+                used_color_indices.add(color_index)
+                self._custom_color_index_by_path[path_key] = color_index
+
+                if preserve_overrides and path_key in prev_vis_by_path:
+                    visible = prev_vis_by_path[path_key]
+                else:
+                    visible = index < self._max_recommended
+
                 self._display_names[series.series_id] = resolved_name
-                self._series_index_map[series.series_id] = index
-                visible = index < self._max_recommended
+                self._series_index_map[series.series_id] = color_index
                 self._visibility_map[series.series_id] = visible
 
-                color_hex, line_style = get_curve_style(index, self._theme)
+                color_hex, line_style = get_curve_style(color_index, self._theme)
                 item = QStandardItem(resolved_name)
                 item.setCheckable(True)
                 item.setCheckState(
@@ -220,9 +252,10 @@ class CurveListPanel(QWidget):
                 )
                 item.setData("fdk", _ROLE_KIND)
                 item.setData(series.series_id, _ROLE_ID)
-                item.setData(index, _ROLE_CHANNEL_INDEX)
+                item.setData(color_index, _ROLE_CHANNEL_INDEX)
                 item.setData(resolved_name, _ROLE_PREV_NAME)
                 item.setData(series.file_path, _ROLE_FILE_PATH)
+                item.setData(path_key, _ROLE_PATH_KEY)
                 fdk_root.appendRow(item)
             self.model.appendRow(fdk_root)
             self.tree.expandAll()
@@ -285,6 +318,9 @@ class CurveListPanel(QWidget):
         new_visible = item.checkState() == Qt.CheckState.Checked
         if self._visibility_map.get(item_id) != new_visible:
             self._visibility_map[item_id] = new_visible
+            path_key = item.data(_ROLE_PATH_KEY)
+            if isinstance(path_key, tuple) and len(path_key) == 2:
+                self._custom_visibility_by_path[path_key] = new_visible
             self._update_limit_banner()
             visible_count = sum(1 for v in self._visibility_map.values() if v)
             if new_visible and visible_count > self._max_recommended:
@@ -334,9 +370,9 @@ class CurveListPanel(QWidget):
             self._updating_model = False
 
         self._display_names[item_id] = proposed
-        file_path = item.data(_ROLE_FILE_PATH)
-        if isinstance(file_path, str):
-            self._custom_names_by_path[file_path] = proposed
+        path_key = item.data(_ROLE_PATH_KEY)
+        if isinstance(path_key, tuple) and len(path_key) == 2:
+            self._custom_names_by_path[path_key] = proposed
         self.display_name_changed.emit(item_id, proposed)
 
     def _revert_item_name(self, item: QStandardItem, prev_name: str, error_text: str) -> None:

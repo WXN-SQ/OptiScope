@@ -6,12 +6,11 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QRunnable, QSettings, Qt, QThreadPool, QUrl, Signal
-from PySide6.QtGui import QAction, QCloseEvent, QDesktopServices, QKeySequence
+from PySide6.QtCore import QObject, QRunnable, QSettings, Qt, QThreadPool, Signal
+from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
-    QMessageBox,
     QSplitter,
     QToolBar,
     QWidget,
@@ -91,10 +90,13 @@ def _clamp_sizes(sizes: list[int], minimums: list[int], total: int) -> list[int]
 
     if len(sizes) != len(minimums) or any(size <= 0 for size in sizes):
         return []
-    clamped = [max(size, minimum) for size, minimum in zip(sizes, minimums)]
+    clamped = [max(size, minimum) for size, minimum in zip(sizes, minimums, strict=True)]
     if total > 0 and sum(clamped) > total:
         scale = total / sum(clamped)
-        clamped = [max(minimum, int(size * scale)) for size, minimum in zip(clamped, minimums)]
+        clamped = [
+            max(minimum, int(size * scale))
+            for size, minimum in zip(clamped, minimums, strict=True)
+        ]
     return clamped
 
 
@@ -130,6 +132,7 @@ class MainWindow(QMainWindow):
         self._import_generation = 0
         self._bundle: StepAnalysisBundle | None = None
         self._closing = False
+        self._expanded_dss_width = 320
 
         features = self._section("features")
         ui_cfg = self._section("ui")
@@ -354,6 +357,7 @@ class MainWindow(QMainWindow):
             self.dss_panel.disconnect_requested.connect(self.disconnect_bridge_async)
             self.dss_panel.read_symbol_requested.connect(self.read_symbol_async)
             self.dss_panel.write_symbol_requested.connect(self.write_symbol_async)
+            self.dss_panel.collapse_toggled.connect(self._on_dss_collapse_toggled)
 
     def _configure_tab_order(self) -> None:
         fc = self.file_config_panel
@@ -654,11 +658,7 @@ class MainWindow(QMainWindow):
         def _done(result: PlotExportResult) -> None:
             self.waveform_canvas.set_exporting(False)
             self.export_action.setEnabled(self.curve_list_panel.has_visible_curves())
-            summary = (
-                f"✓ 已导出 {result.format.upper()} ({result.width_px}×{result.height_px}px): "
-                f"{result.output_path}"
-            )
-            self.status_log_bar.set_task_status(summary)
+            self.status_log_bar.show_export_success(result)
             self.status_log_bar.append_log(
                 "SUCCESS",
                 "Export",
@@ -666,18 +666,6 @@ class MainWindow(QMainWindow):
                 f"{result.output_path} | {result.width_px}x{result.height_px} | "
                 f"series={result.visible_series_ids} | refs={result.visible_ref_group_ids}",
             )
-            box = QMessageBox(self)
-            box.setIcon(QMessageBox.Icon.Information)
-            box.setWindowTitle("导出成功")
-            box.setText(f"已成功导出图表：\n{result.output_path}")
-            box.setInformativeText(
-                f"格式：{result.format.upper()} | 像素：{result.width_px} × {result.height_px}"
-            )
-            open_btn = box.addButton("打开所在位置", QMessageBox.ButtonRole.ActionRole)
-            box.addButton("关闭", QMessageBox.ButtonRole.AcceptRole)
-            box.exec()
-            if box.clickedButton() == open_btn:
-                QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(result.output_path).parent)))
 
         def _err(exc: Exception) -> None:
             self.waveform_canvas.set_exporting(False)
@@ -685,17 +673,13 @@ class MainWindow(QMainWindow):
             code, msg, details = _extract_error_info(exc, ErrorCode.ERR_EXPORT_FAILED.value)
             mapping = get_error_ui_mapping(code)
             detail_text = f"{msg} | details={details}" if details else msg
-            self.status_log_bar.set_task_status(
-                f"✕ {mapping.short_text}",
-                error_code=code,
-                error_detail=detail_text,
+            self.status_log_bar.show_export_error(
+                code=code,
+                short_text=mapping.short_text,
+                recovery_action=mapping.recovery_action,
+                detail_text=detail_text,
             )
             self.status_log_bar.append_log("ERROR", "Export", "导出失败", f"[{code}] {detail_text}")
-            QMessageBox.warning(
-                self,
-                f"导出失败 ({code})",
-                f"{mapping.short_text}\n建议：{mapping.recovery_action}\n\n详情：{msg}",
-            )
 
         self._submit_worker(_task, _done, _err)
 
@@ -882,10 +866,35 @@ class MainWindow(QMainWindow):
 
         self._submit_worker(_task, _done, _err)
 
+    def _on_dss_collapse_toggled(self, collapsed: bool) -> None:
+        """Reclaim or restore horizontal splitter space when DSS panel toggles."""
+
+        if self.dss_panel is None or self.main_splitter.count() < 3:
+            return
+        sizes = self.main_splitter.sizes()
+        total = sum(sizes) or max(self.width(), 1280)
+        left_w = sizes[0] if sizes[0] > 0 else max(240, int(total * 0.20))
+        right_w = sizes[2] if sizes[2] > 0 else max(280, int(total * 0.22))
+        if collapsed:
+            if right_w >= 280:
+                self._expanded_dss_width = right_w
+            collapsed_w = 116
+            center_w = max(560, total - left_w - collapsed_w)
+            self.main_splitter.setSizes([left_w, center_w, collapsed_w])
+        else:
+            target_dss = max(280, self._expanded_dss_width)
+            center_w = total - left_w - target_dss
+            if center_w < 560:
+                deficit = 560 - center_w
+                left_w = max(240, left_w - deficit)
+                center_w = max(560, total - left_w - target_dss)
+            self.main_splitter.setSizes([left_w, center_w, target_dss])
+
     def _save_splitter_state(self) -> None:
         key_suffix = "dss_on" if self._dss_enabled else "dss_off"
         self._settings.setValue(f"splitters/outer/{key_suffix}", self.outer_splitter.sizes())
-        self._settings.setValue(f"splitters/main/{key_suffix}", self.main_splitter.sizes())
+        if self.dss_panel is None or not self.dss_panel.is_collapsed():
+            self._settings.setValue(f"splitters/main/{key_suffix}", self.main_splitter.sizes())
         self._settings.setValue("splitters/left", self.left_splitter.sizes())
         self._settings.setValue("splitters/center", self.center_splitter.sizes())
 
@@ -914,7 +923,11 @@ class MainWindow(QMainWindow):
         else:
             self.outer_splitter.setSizes([int(self.height() * 0.88), int(self.height() * 0.12)])
 
-        main_mins = [240, 560, 280] if self._dss_enabled else [240, 560]
+        dss_collapsed = self.dss_panel is not None and self.dss_panel.is_collapsed()
+        if self._dss_enabled:
+            main_mins = [240, 560, 110] if dss_collapsed else [240, 560, 280]
+        else:
+            main_mins = [240, 560]
         main_sizes = _clamp_sizes(
             _read_int_list(f"splitters/main/{key_suffix}"),
             main_mins,
@@ -922,12 +935,18 @@ class MainWindow(QMainWindow):
         )
         if main_sizes:
             self.main_splitter.setSizes(main_sizes)
+            if self._dss_enabled and len(main_sizes) == 3 and main_sizes[2] >= 280:
+                self._expanded_dss_width = main_sizes[2]
         elif self._dss_enabled:
+            self._expanded_dss_width = max(280, int(self.width() * 0.22))
             self.main_splitter.setSizes(
-                [int(self.width() * 0.20), int(self.width() * 0.58), int(self.width() * 0.22)]
+                [int(self.width() * 0.20), int(self.width() * 0.58), self._expanded_dss_width]
             )
         else:
             self.main_splitter.setSizes([int(self.width() * 0.24), int(self.width() * 0.76)])
+
+        if dss_collapsed:
+            self._on_dss_collapse_toggled(True)
 
         left = _clamp_sizes(_read_int_list("splitters/left"), [220, 220], self.height())
         if left:
@@ -944,16 +963,17 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:
         self._closing = True
         self._save_splitter_state()
+        self._thread_pool.waitForDone(1500)
         try:
             status = self._bridge.status()
             if status.connected:
                 self._bridge.disconnect()
-        except BridgeError as exc:
+        except (BridgeError, OSError, RuntimeError) as exc:
+            code = exc.code if isinstance(exc, BridgeError) else type(exc).__name__
             self.status_log_bar.append_log(
                 "WARNING",
                 "App",
                 "关闭时断开 Bridge",
-                f"[{exc.code}] {exc.message}",
+                f"[{code}] {exc}",
             )
-        self._thread_pool.waitForDone(1500)
         super().closeEvent(event)

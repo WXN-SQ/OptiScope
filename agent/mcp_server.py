@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import math
+import os
 import sys
+import threading
 from collections.abc import Mapping
 from dataclasses import asdict
-from typing import Any, Literal, cast
+from pathlib import Path
+from typing import Any, Literal, Self, cast
 
 from bridge.base_bridge import BaseTargetBridge, BridgeError
 from bridge.factory import create_bridge
@@ -52,15 +56,34 @@ _RECOVERABLE_FALLBACK_ERRORS = (
 )
 
 
+def _sanitize_json_value(value: Any) -> Any:
+    """Recursively sanitize nested values into strict JSON-safe primitives."""
+
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, (Path, os.PathLike)):
+        raw = os.fspath(value)
+        return raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
+    if isinstance(value, Mapping):
+        return {str(key): _sanitize_json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_value(item) for item in value]
+    if isinstance(value, (set, frozenset)):
+        return [_sanitize_json_value(item) for item in sorted(value, key=str)]
+    return str(value)
+
+
 def _ok_envelope(
     data: dict[str, Any],
     warnings: list[str] | None = None,
 ) -> dict[str, Any]:
     return {
         "ok": True,
-        "data": data,
+        "data": _sanitize_json_value(data),
         "error": None,
-        "warnings": list(warnings or []),
+        "warnings": [str(item) for item in (warnings or [])],
     }
 
 
@@ -74,11 +97,11 @@ def _error_envelope(
         "ok": False,
         "data": None,
         "error": {
-            "code": code,
-            "message": message,
-            "details": dict(details or {}),
+            "code": str(code),
+            "message": str(message),
+            "details": _sanitize_json_value(dict(details or {})),
         },
-        "warnings": list(warnings or []),
+        "warnings": [str(item) for item in (warnings or [])],
     }
 
 
@@ -155,9 +178,18 @@ class OptiScopeMCPService:
         self._config: dict[str, Any] = (
             dict(config) if config is not None else load_app_config()
         )
+        self._bridge_lock = threading.RLock()
+        self._owns_bridge: bool = bridge is None
+        self._closed = False
         self._bridge: BaseTargetBridge = (
             bridge if bridge is not None else create_bridge(self._config)
         )
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc_info: object) -> None:
+        self.close()
 
     @property
     def config(self) -> Mapping[str, Any]:
@@ -165,7 +197,33 @@ class OptiScopeMCPService:
 
     @property
     def bridge(self) -> BaseTargetBridge:
-        return self._bridge
+        with self._bridge_lock:
+            return self._bridge
+
+    @property
+    def owns_bridge(self) -> bool:
+        return self._owns_bridge
+
+    def close(self) -> None:
+        """Gracefully release an owned bridge without raising unhandled exceptions."""
+
+        with self._bridge_lock:
+            if self._closed:
+                return
+            self._closed = True
+            if not self._owns_bridge:
+                return
+            try:
+                close_fn = getattr(self._bridge, "close", None)
+                if callable(close_fn):
+                    close_fn()
+                else:
+                    self._bridge.disconnect()
+            except (BridgeError, OSError, RuntimeError, ValueError, TypeError) as exc:
+                print(
+                    f"Warning: failed to close OptiScope bridge cleanly: {exc}",
+                    file=sys.stderr,
+                )
 
     @property
     def mcp_enabled(self) -> bool:
@@ -301,7 +359,9 @@ class OptiScopeMCPService:
             color_map: dict[str, str] = {}
 
             metric_names = {metric.series_id: metric.display_name for metric in bundle.metrics}
-            for index, (orig_path, series) in enumerate(zip(file_paths, bundle.series)):
+            for index, (orig_path, series) in enumerate(
+                zip(file_paths, bundle.series, strict=True)
+            ):
                 resolved_name = metric_names.get(series.series_id, series.default_name)
                 if display_names:
                     for key in (
@@ -375,11 +435,12 @@ class OptiScopeMCPService:
             timeout_ms = _int_from_mapping(dss_cfg, "connect_timeout_ms", 15000)
             resolved_ccxml = _optional_str(ccxml_path) or _optional_str(dss_cfg.get("ccxml_path"))
             resolved_cpu = _optional_str(target_cpu) or _optional_str(dss_cfg.get("target_cpu"))
-            status = self._bridge.connect(
-                ccxml_path=resolved_ccxml,
-                target_cpu=resolved_cpu,
-                timeout_ms=timeout_ms,
-            )
+            with self._bridge_lock:
+                status = self._bridge.connect(
+                    ccxml_path=resolved_ccxml,
+                    target_cpu=resolved_cpu,
+                    timeout_ms=timeout_ms,
+                )
             return _ok_envelope(asdict(status))
         except (OptiScopeError, BridgeError, *_RECOVERABLE_FALLBACK_ERRORS) as exc:
             return _map_unexpected_error(
@@ -390,12 +451,12 @@ class OptiScopeMCPService:
 
     def ccs_status(self) -> dict[str, Any]:
         try:
-            status = self._bridge.status()
+            with self._bridge_lock:
+                status = self._bridge.status()
+                symbols = [asdict(spec) for spec in self._bridge.list_writable_symbols()]
             payload = asdict(status)
             payload["enabled"] = self.bridge_enabled
-            payload["writable_symbols"] = [
-                asdict(spec) for spec in self._bridge.list_writable_symbols()
-            ]
+            payload["writable_symbols"] = symbols
             return _ok_envelope(payload)
         except (OptiScopeError, BridgeError, *_RECOVERABLE_FALLBACK_ERRORS) as exc:
             return _map_unexpected_error(
@@ -406,7 +467,8 @@ class OptiScopeMCPService:
     def ccs_read_symbol(self, symbol: str) -> dict[str, Any]:
         try:
             timeout_ms = _int_from_mapping(self._dss_config(), "timeout_ms", 5000)
-            result = self._bridge.read_symbol(symbol, timeout_ms=timeout_ms)
+            with self._bridge_lock:
+                result = self._bridge.read_symbol(symbol, timeout_ms=timeout_ms)
             return _ok_envelope(asdict(result))
         except (OptiScopeError, BridgeError, *_RECOVERABLE_FALLBACK_ERRORS) as exc:
             return _map_unexpected_error(
@@ -429,12 +491,13 @@ class OptiScopeMCPService:
             )
         try:
             timeout_ms = _int_from_mapping(self._dss_config(), "timeout_ms", 5000)
-            result = self._bridge.write_symbol(
-                symbol,
-                value,
-                verify_readback=True,
-                timeout_ms=timeout_ms,
-            )
+            with self._bridge_lock:
+                result = self._bridge.write_symbol(
+                    symbol,
+                    value,
+                    verify_readback=True,
+                    timeout_ms=timeout_ms,
+                )
             return _ok_envelope(asdict(result))
         except (OptiScopeError, BridgeError, *_RECOVERABLE_FALLBACK_ERRORS) as exc:
             return _map_unexpected_error(
@@ -596,10 +659,15 @@ def run_mcp_server(
         return 0
 
     server = create_mcp_server(config=resolved_config, bridge=bridge)
-    if transport is not None:
-        server.run(transport=transport)
-    else:
-        server.run()
+    service = getattr(server, "service", None)
+    try:
+        if transport is not None:
+            server.run(transport=transport)
+        else:
+            server.run()
+    finally:
+        if isinstance(service, OptiScopeMCPService):
+            service.close()
     return 0
 
 

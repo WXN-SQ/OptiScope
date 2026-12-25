@@ -126,7 +126,7 @@ class DSSControlPanel(QWidget):
     connect_requested = Signal(str, str)
     disconnect_requested = Signal()
     read_symbol_requested = Signal(str)
-    write_symbol_requested = Signal(str, float)
+    write_symbol_requested = Signal(str, object)
     collapse_toggled = Signal(bool)
 
     def __init__(
@@ -290,12 +290,16 @@ class DSSControlPanel(QWidget):
     def set_collapsed(self, collapsed: bool) -> None:
         self._collapsed = collapsed
         self.body_scroll.setVisible(not collapsed)
+        self.conn_status_label.setVisible(not collapsed)
+        self.title_label.setText("DSS" if collapsed else "TI CCS / DSS 在线调参")
         self.collapse_btn.setText("展开" if collapsed else "折叠")
         if collapsed:
-            self.setMinimumHeight(42)
-            self.setMaximumHeight(48)
+            self.setMinimumSize(110, 36)
+            self.setMaximumWidth(132)
+            self.setMaximumHeight(16777215)
         else:
-            self.setMinimumHeight(520)
+            self.setMinimumSize(280, 520)
+            self.setMaximumWidth(16777215)
             self.setMaximumHeight(16777215)
         self.collapse_toggled.emit(collapsed)
 
@@ -390,6 +394,20 @@ class DSSControlPanel(QWidget):
         raw_text = row.input_edit.text().strip()
         if not raw_text:
             return None, "请输入要写入的数值"
+        if spec.value_type == "int":
+            try:
+                parsed_int = int(raw_text)
+            except ValueError:
+                mapping = get_error_ui_mapping(ErrorCode.ERR_TYPE_MISMATCH.value)
+                return None, f"{mapping.short_text}（需要整数）"
+            if spec.min_value is not None and parsed_int < spec.min_value:
+                mapping = get_error_ui_mapping(ErrorCode.ERR_VALUE_OUT_OF_RANGE.value)
+                return None, f"{mapping.short_text}（不得小于 {spec.min_value}）"
+            if spec.max_value is not None and parsed_int > spec.max_value:
+                mapping = get_error_ui_mapping(ErrorCode.ERR_VALUE_OUT_OF_RANGE.value)
+                return None, f"{mapping.short_text}（不得大于 {spec.max_value}）"
+            return parsed_int, ""
+
         try:
             parsed = float(raw_text)
         except ValueError:
@@ -398,9 +416,6 @@ class DSSControlPanel(QWidget):
         if not math.isfinite(parsed):
             mapping = get_error_ui_mapping(ErrorCode.ERR_TYPE_MISMATCH.value)
             return None, f"{mapping.short_text}：{mapping.recovery_action}"
-        if spec.value_type == "int" and not parsed.is_integer():
-            mapping = get_error_ui_mapping(ErrorCode.ERR_TYPE_MISMATCH.value)
-            return None, f"{mapping.short_text}（需要整数）"
         if spec.min_value is not None and parsed < spec.min_value:
             mapping = get_error_ui_mapping(ErrorCode.ERR_VALUE_OUT_OF_RANGE.value)
             return None, f"{mapping.short_text}（不得小于 {spec.min_value}）"

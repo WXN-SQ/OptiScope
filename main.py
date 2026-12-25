@@ -46,14 +46,13 @@ def build_application(
     resolved_config = dict(config) if config is not None else load_app_config()
     set_windows_app_user_model_id()
 
-    QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
-        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
-    )
-
     existing = QApplication.instance()
     if isinstance(existing, QApplication):
         app = existing
     else:
+        QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
+            Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+        )
         app = QApplication(argv if argv is not None else sys.argv)
     app.setApplicationName("OptiScope")
     app.setOrganizationName("OptiScope")

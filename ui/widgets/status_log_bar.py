@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 
-from PySide6.QtCore import Signal
-from PySide6.QtGui import QStandardItem, QStandardItemModel
+from PySide6.QtCore import QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.models import PlotExportResult
 from ui.theme import ThemePalette
 
 _LEVEL_PREFIX: dict[str, str] = {
@@ -48,6 +50,7 @@ class StatusLogBar(QFrame):
         self._warnings: list[str] = []
         self._last_error_code = ""
         self._last_error_detail = ""
+        self._last_export_path = ""
         self._build_ui()
         self.set_bridge_status(
             enabled=bridge_enabled,
@@ -86,6 +89,12 @@ class StatusLogBar(QFrame):
         self.task_label = QLabel("就绪", self)
         self.task_label.setProperty("role", "secondary")
         top_bar.addWidget(self.task_label)
+
+        self.open_export_btn = QToolButton(self)
+        self.open_export_btn.setText("打开所在位置")
+        self.open_export_btn.setVisible(False)
+        self.open_export_btn.clicked.connect(self._open_last_export_location)
+        top_bar.addWidget(self.open_export_btn)
 
         self.copy_err_btn = QToolButton(self)
         self.copy_err_btn.setText("复制错误码")
@@ -204,11 +213,59 @@ class StatusLogBar(QFrame):
         error_detail: str = "",
     ) -> None:
         self.task_label.setText(text)
+        self.task_label.setToolTip(error_detail or text)
         self._last_error_code = error_code
         self._last_error_detail = error_detail
+        self._last_export_path = ""
+        self.open_export_btn.setVisible(False)
         self.copy_err_btn.setVisible(bool(error_code))
         if error_code:
             self.copy_err_btn.setToolTip(f"复制错误码与详情：{error_code}")
+
+    def show_export_success(self, result: PlotExportResult) -> None:
+        """Display non-blocking export success feedback with open-folder action."""
+
+        summary = (
+            f"✓ 已导出 {result.format.upper()} ({result.width_px}×{result.height_px}px)："
+            f"{Path(result.output_path).name}"
+        )
+        self.task_label.setText(summary)
+        self.task_label.setToolTip(
+            f"导出成功：{result.output_path}\n"
+            f"格式：{result.format.upper()} | 像素：{result.width_px} × {result.height_px}"
+        )
+        self._last_error_code = ""
+        self._last_error_detail = ""
+        self._last_export_path = result.output_path
+        self.copy_err_btn.setVisible(False)
+        self.open_export_btn.setToolTip(f"打开文件夹：{Path(result.output_path).parent}")
+        self.open_export_btn.setVisible(True)
+
+    def show_export_error(
+        self,
+        *,
+        code: str,
+        short_text: str,
+        recovery_action: str,
+        detail_text: str,
+    ) -> None:
+        """Display non-blocking export error feedback without modal dialogs."""
+
+        self.task_label.setText(f"✕ 导出失败 [{code}] {short_text}（{recovery_action}）")
+        self.task_label.setToolTip(
+            f"[{code}] {short_text}\n建议：{recovery_action}\n详情：{detail_text}"
+        )
+        self._last_export_path = ""
+        self.open_export_btn.setVisible(False)
+        self._last_error_code = code
+        self._last_error_detail = detail_text
+        self.copy_err_btn.setVisible(True)
+        self.copy_err_btn.setToolTip(f"复制错误码与详情：{code}")
+
+    def _open_last_export_location(self) -> None:
+        if not self._last_export_path:
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(self._last_export_path).parent)))
 
     def append_log(
         self,
