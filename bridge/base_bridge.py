@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
-from dataclasses import dataclass
 import math
-from typing import Any, Literal, Mapping
+from abc import ABC, abstractmethod
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Literal
 
 ERR_BRIDGE_DISABLED = "ERR_BRIDGE_DISABLED"
 ERR_BRIDGE_NOT_CONNECTED = "ERR_BRIDGE_NOT_CONNECTED"
@@ -103,7 +104,7 @@ class BaseTargetBridge(ABC):
     def write_symbol(
         self,
         symbol: str,
-        value: int | float,
+        value: float,
         verify_readback: bool = True,
         timeout_ms: int = 5000,
     ) -> SymbolWriteResult: ...

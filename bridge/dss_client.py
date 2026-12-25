@@ -2,26 +2,28 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import json
+import logging
 import math
-from pathlib import Path
 import queue
 import subprocess
 import threading
 import time
-from typing import Any, Mapping, Sequence
 import uuid
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Self
 
 from .base_bridge import (
-    BaseTargetBridge,
-    BridgeError,
-    BridgeStatus,
     ERR_BRIDGE_CONNECT_FAILED,
     ERR_BRIDGE_NOT_CONNECTED,
     ERR_BRIDGE_PROCESS_EXITED,
     ERR_BRIDGE_PROTOCOL_ERROR,
     ERR_BRIDGE_TIMEOUT,
+    BaseTargetBridge,
+    BridgeError,
+    BridgeStatus,
     SymbolLimitSpec,
     SymbolReadResult,
     SymbolWriteResult,
@@ -396,7 +398,7 @@ class DSSClientBridge(BaseTargetBridge):
     def write_symbol(
         self,
         symbol: str,
-        value: int | float,
+        value: float,
         verify_readback: bool = True,
         timeout_ms: int = 5000,
     ) -> SymbolWriteResult:
@@ -435,7 +437,7 @@ class DSSClientBridge(BaseTargetBridge):
     def list_writable_symbols(self) -> list[SymbolLimitSpec]:
         return [spec for spec in self._specs.values() if spec.writable]
 
-    def __enter__(self) -> "DSSClientBridge":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *_args: object) -> None:
@@ -444,12 +446,14 @@ class DSSClientBridge(BaseTargetBridge):
     def __del__(self) -> None:
         try:
             self._terminate()
-        except Exception:
-            pass
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
+            logging.getLogger(__name__).debug(
+                "Failed to terminate DSS process during cleanup", exc_info=True
+            )
 
 
 def _timestamp() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _optional_str(value: Any) -> str | None:
