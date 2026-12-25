@@ -16,6 +16,14 @@ from .base_bridge import (
 from .dss_client import DSSClientBridge
 
 
+def _string_or_empty(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
+def _int_or_default(value: Any, default: int) -> int:
+    return default if value is None else int(value)
+
+
 class _DisabledBridge(BaseTargetBridge):
     def _disabled(self) -> None:
         raise BridgeError(ERR_BRIDGE_DISABLED, "DSS bridge is disabled by configuration")
@@ -70,8 +78,8 @@ def _symbol_specs(config: Mapping[str, Any]) -> dict[str, SymbolLimitSpec]:
             min_value=raw.get("min_value"),
             max_value=raw.get("max_value"),
             writable=bool(raw.get("writable", True)),
-            unit=str(raw.get("unit", "")),
-            description=str(raw.get("description", "")),
+            unit=_string_or_empty(raw.get("unit", "")),
+            description=_string_or_empty(raw.get("description", "")),
         )
     return result
 
@@ -98,14 +106,18 @@ def create_bridge(config: Mapping[str, Any]) -> BaseTargetBridge:
             if isinstance(command_value, (list, tuple))
             else None
         )
+        target_value = dss_config.get("target_cpu")
+        target_cpu = None if target_value is None or target_value == "" else str(target_value)
         return DSSClientBridge(
-            dss_bat_path=str(dss_config.get("dss_bat_path", "")),
+            dss_bat_path=_string_or_empty(dss_config.get("dss_bat_path", "")),
             server_script_path=dss_config.get("server_script_path"),
-            ccxml_path=str(dss_config.get("ccxml_path", "")),
-            target_cpu=str(dss_config.get("target_cpu", "")) or None,
+            ccxml_path=_string_or_empty(dss_config.get("ccxml_path", "")),
+            target_cpu=target_cpu,
             symbol_specs=specs,
-            timeout_ms=int(dss_config.get("timeout_ms", 5000)),
-            connect_timeout_ms=int(dss_config.get("connect_timeout_ms", 15000)),
+            timeout_ms=_int_or_default(dss_config.get("timeout_ms"), 5000),
+            connect_timeout_ms=_int_or_default(
+                dss_config.get("connect_timeout_ms"), 15000
+            ),
             command=command,
         )
     raise ValueError("Unsupported bridge_mode: " + str(mode))

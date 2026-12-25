@@ -281,7 +281,7 @@ class DSSClientBridge(BaseTargetBridge):
                 )
                 _validate_ping_data(ping_data)
                 self._ccxml = ccxml_path or self._default_ccxml
-                self._cpu = target_cpu or self._default_cpu
+                self._cpu = target_cpu or self._default_cpu or None
                 data = self._request(
                     "connect",
                     {"ccxml_path": self._ccxml, "target_cpu": self._cpu},
@@ -313,12 +313,17 @@ class DSSClientBridge(BaseTargetBridge):
                     recoverable=True,
                 ) from exc
             self._connected = True
+            self._cpu = _optional_str(data.get("target_cpu"))
+            self._ccxml = str(data["ccxml_path"])
             self._engine_version = _optional_str(data.get("engine_version"))
-            try:
-                return self.status()
-            except BridgeError:
-                self._terminate()
-                raise
+            return BridgeStatus(
+                connected=True,
+                mode="dss",
+                target_cpu=self._cpu,
+                ccxml_path=self._ccxml,
+                engine_version=self._engine_version,
+                uptime_ms=0,
+            )
 
     def disconnect(self) -> BridgeStatus:
         with self._lock:
