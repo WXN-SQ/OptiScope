@@ -10,9 +10,9 @@ import threading
 from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Literal, Self, cast
+from typing import Annotated, Any, Literal, Self, cast
 
-from bridge.base_bridge import BaseTargetBridge, BridgeError
+from bridge.base_bridge import BaseTargetBridge, BridgeError, BridgeStatus
 from bridge.factory import create_bridge
 from core.config import load_app_config
 from core.engine import analyze_step_files, export_step_plot, inspect_data_file
@@ -54,6 +54,13 @@ _RECOVERABLE_FALLBACK_ERRORS = (
     LookupError,
     ArithmeticError,
 )
+
+try:
+    from pydantic import WithJsonSchema as _WithJsonSchema
+except ImportError:
+    _SymbolWriteValue: Any = Any
+else:
+    _SymbolWriteValue = Annotated[Any, _WithJsonSchema({"type": "number"})]
 
 
 def _sanitize_json_value(value: Any) -> Any:
@@ -430,6 +437,12 @@ class OptiScopeMCPService:
         ccxml_path: str | None = None,
         target_cpu: str | None = None,
     ) -> dict[str, Any]:
+        if not self.bridge_enabled:
+            return _error_envelope(
+                ErrorCode.ERR_BRIDGE_DISABLED.value,
+                "DSS bridge is disabled by configuration",
+                {"ccxml_path": ccxml_path, "target_cpu": target_cpu},
+            )
         try:
             dss_cfg = self._dss_config()
             timeout_ms = _int_from_mapping(dss_cfg, "connect_timeout_ms", 15000)
@@ -450,6 +463,11 @@ class OptiScopeMCPService:
             )
 
     def ccs_status(self) -> dict[str, Any]:
+        if not self.bridge_enabled:
+            payload = asdict(BridgeStatus(connected=False, mode="mock"))
+            payload["enabled"] = False
+            payload["writable_symbols"] = []
+            return _ok_envelope(payload)
         try:
             with self._bridge_lock:
                 status = self._bridge.status()
@@ -465,6 +483,12 @@ class OptiScopeMCPService:
             )
 
     def ccs_read_symbol(self, symbol: str) -> dict[str, Any]:
+        if not self.bridge_enabled:
+            return _error_envelope(
+                ErrorCode.ERR_BRIDGE_DISABLED.value,
+                "DSS bridge is disabled by configuration",
+                {"symbol": symbol},
+            )
         try:
             timeout_ms = _int_from_mapping(self._dss_config(), "timeout_ms", 5000)
             with self._bridge_lock:
@@ -480,7 +504,7 @@ class OptiScopeMCPService:
     def ccs_write_symbol(
         self,
         symbol: str,
-        value: float,
+        value: Any,
         confirm_write: bool = False,
     ) -> dict[str, Any]:
         if confirm_write is not True:
@@ -488,6 +512,26 @@ class OptiScopeMCPService:
                 ErrorCode.ERR_WRITE_CONFIRMATION_REQUIRED.value,
                 "Writing DSP symbol requires explicit confirm_write=True",
                 {"symbol": symbol, "confirm_write": confirm_write},
+            )
+        if not self.bridge_enabled:
+            return _error_envelope(
+                ErrorCode.ERR_BRIDGE_DISABLED.value,
+                "DSS bridge is disabled by configuration",
+                {"symbol": symbol},
+            )
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+        ):
+            return _error_envelope(
+                ErrorCode.ERR_TYPE_MISMATCH.value,
+                "Value must be a finite int or float",
+                {
+                    "symbol": symbol,
+                    "value": value,
+                    "value_type": type(value).__name__,
+                },
             )
         try:
             timeout_ms = _int_from_mapping(self._dss_config(), "timeout_ms", 5000)
@@ -626,7 +670,7 @@ def create_mcp_server(
     @server.tool(name="ccs_write_symbol")
     def ccs_write_symbol_tool(
         symbol: str,
-        value: float,
+        value: _SymbolWriteValue,
         confirm_write: bool = False,
     ) -> dict[str, Any]:
         """Write a whitelisted symbol on the connected target (requires confirm_write=True)."""
