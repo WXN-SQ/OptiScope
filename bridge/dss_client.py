@@ -7,6 +7,7 @@ import logging
 import math
 import queue
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -48,9 +49,19 @@ class DSSClientBridge(BaseTargetBridge):
         if timeout_ms <= 0 or connect_timeout_ms <= 0:
             raise ValueError("DSS timeouts must be positive")
         self._dss_bat_path = dss_bat_path
-        self._server_script_path = Path(
-            server_script_path or Path(__file__).with_name("dss_server.js")
-        )
+        if server_script_path is None:
+            if getattr(sys, "frozen", False):
+                exe_dir = Path(sys.executable).resolve().parent
+                meipass = Path(getattr(sys, "_MEIPASS", exe_dir))
+                executable_script = exe_dir / "bridge" / "dss_server.js"
+                server_script_path = (
+                    executable_script
+                    if executable_script.exists()
+                    else meipass / "bridge" / "dss_server.js"
+                )
+            else:
+                server_script_path = Path(__file__).with_name("dss_server.js")
+        self._server_script_path = Path(server_script_path)
         self._command = list(command) if command is not None else None
         self._specs = dict(symbol_specs or {})
         self._default_ccxml = ccxml_path
