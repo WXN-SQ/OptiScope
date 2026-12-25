@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 from .base_bridge import (
+    ERR_BRIDGE_DISABLED,
     BaseTargetBridge,
     BridgeError,
     BridgeStatus,
-    ERR_BRIDGE_DISABLED,
     SymbolLimitSpec,
     SymbolReadResult,
     SymbolWriteResult,
@@ -50,7 +51,7 @@ class _DisabledBridge(BaseTargetBridge):
     def write_symbol(
         self,
         symbol: str,
-        value: int | float,
+        value: float,
         verify_readback: bool = True,
         timeout_ms: int = 5000,
     ) -> SymbolWriteResult:
