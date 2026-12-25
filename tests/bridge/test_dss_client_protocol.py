@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
+
 from bridge.base_bridge import BridgeError, SymbolLimitSpec
 from bridge.dss_client import DSSClientBridge
 from bridge.factory import create_bridge

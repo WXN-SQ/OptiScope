@@ -6,6 +6,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
+
 from core.engine import (
     analyze_step_files,
     compute_step_metrics,
@@ -15,7 +16,6 @@ from core.engine import (
 )
 from core.errors import OptiScopeError
 from core.models import PlotExportConfig, StepMetricsConfig, StepParseConfig
-
 from tests.fixtures.step_waveforms import INITIAL, REF, STANDARD_HEADER, STANDARD_NAME
 
 
