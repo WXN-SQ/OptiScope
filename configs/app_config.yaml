@@ -1,0 +1,55 @@
+features:
+  enable_dss_bridge: false
+  enable_mcp_server: true
+  bridge_mode: "mock"
+
+step_analysis_defaults:
+  skip_header: true
+  total_samples: null
+  channel_order: "ref_then_fdk"
+  rise_low_ratio: 0.10
+  rise_high_ratio: 0.90
+  settling_band_ratio: 0.02
+  steady_window_ratio: 0.10
+  ref_match_atol: 1.0e-6
+  x_label: "周期"
+  x_unit: ""
+  y_label: "幅值"
+  y_unit: ""
+
+dss:
+  dss_bat_path: ""
+  ccxml_path: ""
+  target_cpu: ""
+  timeout_ms: 5000
+  connect_timeout_ms: 15000
+  writable_symbols:
+    g_Kp:
+      value_type: "float"
+      min_value: 0.0
+      max_value: 100.0
+      writable: true
+      unit: ""
+      description: "比例增益"
+    g_Ki:
+      value_type: "float"
+      min_value: 0.0
+      max_value: 100.0
+      writable: true
+      unit: ""
+      description: "积分增益"
+    g_Kd:
+      value_type: "float"
+      min_value: 0.0
+      max_value: 100.0
+      writable: true
+      unit: ""
+      description: "微分增益"
+
+ui:
+  theme: "optiscope_light_blue"
+  icon_png_path: "assets/icons/optiscope_icon.png"
+  icon_ico_path: "assets/icons/optiscope_icon.ico"
+  target_resolution: [1920, 1080]
+  min_window_size: [1280, 720]
+  max_recommended_curves: 12
