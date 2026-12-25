@@ -90,7 +90,10 @@ def export_plot(
             if display_names is not None:
                 name = display_names.get(
                     series.series_id,
-                    display_names.get(series.file_path, series.default_name),
+                    display_names.get(
+                        series.file_path,
+                        display_names.get(series.default_name, name),
+                    ),
                 )
             color = color_map.get(series.series_id) if color_map else None
             axis.plot(
