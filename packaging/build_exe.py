@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import importlib.util
 import subprocess
@@ -12,7 +13,9 @@ MIN_PYTHON: tuple[int, int] = (3, 12)
 PROJECT_ROOT: Path = Path(__file__).resolve().parents[1]
 ICON_REL_PATH: Path = Path("assets/icons/optiscope_icon.ico")
 SPEC_REL_PATH: Path = Path("packaging/optiscope.spec")
-OUTPUT_EXE_REL_PATH: Path = Path("dist/OptiScope.exe")
+OUTPUT_EXE_NAME: str = "OptiScope.exe"
+OUTPUT_DIST_REL_PATH: Path = Path("dist")
+OUTPUT_EXE_REL_PATH: Path = OUTPUT_DIST_REL_PATH / OUTPUT_EXE_NAME
 
 
 def validate_prerequisites(project_root: Path = PROJECT_ROOT) -> list[str]:
@@ -53,7 +56,12 @@ def compute_sha256(file_path: Path) -> str:
     return digest.hexdigest()
 
 
-def build_executable(project_root: Path = PROJECT_ROOT) -> int:
+def build_executable(
+    project_root: Path = PROJECT_ROOT,
+    *,
+    distpath: Path | None = None,
+    workpath: Path | None = None,
+) -> int:
     """Validate prerequisites, run PyInstaller, and report output EXE metadata."""
 
     errors = validate_prerequisites(project_root)
@@ -62,19 +70,31 @@ def build_executable(project_root: Path = PROJECT_ROOT) -> int:
             print(f"Error: {message}", file=sys.stderr)
         return 1
 
-    print(
-        f"Running: {sys.executable} -m PyInstaller --clean --noconfirm packaging/optiscope.spec"
-    )
+    spec_path = (project_root / SPEC_REL_PATH).resolve()
+    command: list[str] = [
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "--clean",
+        "--noconfirm",
+    ]
+    if distpath is not None:
+        resolved_dist = distpath if distpath.is_absolute() else (project_root / distpath)
+        command.extend(["--distpath", str(resolved_dist)])
+        exe_path = (resolved_dist / OUTPUT_EXE_NAME).resolve()
+    else:
+        exe_path = (project_root / OUTPUT_EXE_REL_PATH).resolve()
+
+    if workpath is not None:
+        resolved_work = workpath if workpath.is_absolute() else (project_root / workpath)
+        command.extend(["--workpath", str(resolved_work)])
+
+    command.append(str(spec_path))
+
+    print(f"Running: {' '.join(command)}")
 
     completed = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "PyInstaller",
-            "--clean",
-            "--noconfirm",
-            "packaging/optiscope.spec",
-        ],
+        command,
         cwd=project_root,
         check=False,
     )
@@ -85,7 +105,6 @@ def build_executable(project_root: Path = PROJECT_ROOT) -> int:
         )
         return int(completed.returncode)
 
-    exe_path = (project_root / OUTPUT_EXE_REL_PATH).resolve()
     if not exe_path.is_file():
         print(f"Error: Expected executable was not produced: {exe_path}", file=sys.stderr)
         return 1
@@ -101,8 +120,31 @@ def build_executable(project_root: Path = PROJECT_ROOT) -> int:
     return 0
 
 
-def main() -> int:
-    return build_executable()
+def _build_argument_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Build OptiScope v1.1 single-file Windows EXE with PyInstaller.",
+    )
+    parser.add_argument(
+        "--distpath",
+        type=Path,
+        default=None,
+        help="Optional output directory for OptiScope.exe (defaults to repo dist/)",
+    )
+    parser.add_argument(
+        "--workpath",
+        type=Path,
+        default=None,
+        help="Optional temporary PyInstaller build directory (defaults to repo build/)",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_argument_parser().parse_args(argv)
+    return build_executable(
+        distpath=args.distpath,
+        workpath=args.workpath,
+    )
 
 
 if __name__ == "__main__":

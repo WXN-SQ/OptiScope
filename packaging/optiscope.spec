@@ -6,7 +6,7 @@ from __future__ import annotations
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_submodules, copy_metadata
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
 
 PROJECT_ROOT = Path(SPECPATH).resolve().parent  # noqa: F821
 ICON_PATH = PROJECT_ROOT / "assets" / "icons" / "optiscope_icon.ico"
@@ -34,6 +34,16 @@ def _safe_copy_metadata(package_names: tuple[str, ...]) -> list[tuple[str, str]]
     return collected
 
 
+def _safe_collect_data_files(package_names: tuple[str, ...]) -> list[tuple[str, str]]:
+    collected: list[tuple[str, str]] = []
+    for package_name in package_names:
+        try:
+            collected.extend(collect_data_files(package_name))
+        except (ImportError, OSError, RuntimeError, ValueError):
+            continue
+    return collected
+
+
 def _safe_collect_submodules(
     package_name: str,
     *,
@@ -57,6 +67,7 @@ datas: list[tuple[str, str]] = [
     (str(PROJECT_ROOT / "assets" / "icons" / "optiscope_icon.png"), "assets/icons"),
     (str(PROJECT_ROOT / "bridge" / "dss_server.js"), "bridge"),
     *_safe_copy_metadata(_METADATA_PACKAGES),
+    *_safe_collect_data_files(("fastmcp", "mcp", "jsonschema_specifications")),
 ]
 
 _explicit_hiddenimports: list[str] = [
