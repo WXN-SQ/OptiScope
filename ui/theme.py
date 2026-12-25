@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -392,18 +393,33 @@ def create_curve_swatch_icon(
     return QIcon(pixmap)
 
 
+def _resolve_icon_path(raw_path: str, *, base_dir: Path | None) -> Path:
+    candidate = Path(raw_path)
+    if candidate.is_absolute():
+        return candidate
+    if base_dir is not None:
+        return base_dir / candidate
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        external = exe_dir / candidate
+        if external.exists():
+            return external
+        meipass = Path(getattr(sys, "_MEIPASS", exe_dir))
+        return meipass / candidate
+    return Path(__file__).resolve().parents[1] / candidate
+
+
 def resolve_icon_paths(
     config: Mapping[str, Any] | None = None,
     base_dir: Path | None = None,
 ) -> tuple[Path, Path]:
-    """Resolve ICO and PNG icon paths relative to the project root."""
+    """Resolve ICO and PNG icon paths relative to the project root or frozen bundle."""
 
-    root = base_dir if base_dir is not None else Path(__file__).resolve().parents[1]
     ui_cfg = config.get("ui", {}) if isinstance(config, Mapping) else {}
     ico_rel = str(ui_cfg.get("icon_ico_path", "assets/icons/optiscope_icon.ico"))
     png_rel = str(ui_cfg.get("icon_png_path", "assets/icons/optiscope_icon.png"))
-    ico_path = Path(ico_rel) if Path(ico_rel).is_absolute() else root / ico_rel
-    png_path = Path(png_rel) if Path(png_rel).is_absolute() else root / png_rel
+    ico_path = _resolve_icon_path(ico_rel, base_dir=base_dir)
+    png_path = _resolve_icon_path(png_rel, base_dir=base_dir)
     return ico_path, png_path
 
 
