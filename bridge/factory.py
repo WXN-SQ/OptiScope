@@ -1,0 +1,111 @@
+"""Create bridge implementations from the frozen application configuration."""
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from .base_bridge import (
+    BaseTargetBridge,
+    BridgeError,
+    BridgeStatus,
+    ERR_BRIDGE_DISABLED,
+    SymbolLimitSpec,
+    SymbolReadResult,
+    SymbolWriteResult,
+)
+from .dss_client import DSSClientBridge
+
+
+class _DisabledBridge(BaseTargetBridge):
+    def _disabled(self) -> None:
+        raise BridgeError(ERR_BRIDGE_DISABLED, "DSS bridge is disabled by configuration")
+
+    def connect(
+        self,
+        ccxml_path: str | None = None,
+        target_cpu: str | None = None,
+        timeout_ms: int = 15000,
+    ) -> BridgeStatus:
+        self._disabled()
+        raise AssertionError("unreachable")
+
+    def disconnect(self) -> BridgeStatus:
+        return BridgeStatus(connected=False, mode="mock")
+
+    def status(self) -> BridgeStatus:
+        return BridgeStatus(connected=False, mode="mock")
+
+    def read_symbol(self, symbol: str, timeout_ms: int = 5000) -> SymbolReadResult:
+        self._disabled()
+        raise AssertionError("unreachable")
+
+    def write_symbol(
+        self,
+        symbol: str,
+        value: int | float,
+        verify_readback: bool = True,
+        timeout_ms: int = 5000,
+    ) -> SymbolWriteResult:
+        self._disabled()
+        raise AssertionError("unreachable")
+
+    def list_writable_symbols(self) -> list[SymbolLimitSpec]:
+        return []
+
+
+def _symbol_specs(config: Mapping[str, Any]) -> dict[str, SymbolLimitSpec]:
+    raw_specs = config.get("writable_symbols", {})
+    if not isinstance(raw_specs, Mapping):
+        return {}
+    result: dict[str, SymbolLimitSpec] = {}
+    for symbol, raw in raw_specs.items():
+        if not isinstance(symbol, str) or not isinstance(raw, Mapping):
+            continue
+        value_type = raw.get("value_type")
+        if value_type not in {"int", "float"}:
+            continue
+        result[symbol] = SymbolLimitSpec(
+            symbol=symbol,
+            value_type=value_type,
+            min_value=raw.get("min_value"),
+            max_value=raw.get("max_value"),
+            writable=bool(raw.get("writable", True)),
+            unit=str(raw.get("unit", "")),
+            description=str(raw.get("description", "")),
+        )
+    return result
+
+
+def create_bridge(config: Mapping[str, Any]) -> BaseTargetBridge:
+    features = config.get("features", {})
+    if not isinstance(features, Mapping) or not bool(features.get("enable_dss_bridge", False)):
+        return _DisabledBridge()
+
+    mode = features.get("bridge_mode", "mock")
+    dss_config = config.get("dss", {})
+    if not isinstance(dss_config, Mapping):
+        dss_config = {}
+    specs = _symbol_specs(dss_config)
+
+    if mode == "mock":
+        from .mock_dss import MockDSSBridge
+
+        return MockDSSBridge(symbol_specs=specs)
+    if mode == "dss":
+        command_value = dss_config.get("command")
+        command = (
+            [str(item) for item in command_value]
+            if isinstance(command_value, (list, tuple))
+            else None
+        )
+        return DSSClientBridge(
+            dss_bat_path=str(dss_config.get("dss_bat_path", "")),
+            server_script_path=dss_config.get("server_script_path"),
+            ccxml_path=str(dss_config.get("ccxml_path", "")),
+            target_cpu=str(dss_config.get("target_cpu", "")) or None,
+            symbol_specs=specs,
+            timeout_ms=int(dss_config.get("timeout_ms", 5000)),
+            connect_timeout_ms=int(dss_config.get("connect_timeout_ms", 15000)),
+            command=command,
+        )
+    raise ValueError("Unsupported bridge_mode: " + str(mode))
