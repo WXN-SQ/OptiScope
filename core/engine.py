@@ -122,7 +122,7 @@ def analyze_step_files(
         count = name_counts.get(series.default_name, 0) + 1
         name_counts[series.default_name] = count
         resolved_names.append(
-            series.default_name if count == 1 else f"{series.default_name} #{count}"
+            series.default_name if count == 1 else f"{series.default_name}#{count}"
         )
 
     metrics = [
