@@ -2,6 +2,7 @@
 
 import ast
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -14,14 +15,14 @@ LAYERS = {
     "core": {"ui", "bridge", "agent", "PySide6", "pyqtgraph", "fastmcp", "mcp"},
     "bridge": {"core", "ui", "agent", "PySide6", "pyqtgraph", "fastmcp", "mcp", "matplotlib"},
     "ui": {"agent", "fastmcp", "mcp"},
-    "agent": {"ui", "PySide6", "pyqtgraph"},
+    "agent": {"ui", "PySide6", "PySide2", "PyQt6", "PyQt5", "qtpy", "pyqtgraph"},
 }
 PURE_LAYER_DEPS = {
     "core": {"numpy", "matplotlib", "yaml"},
     "bridge": {"yaml"},
 }
 PUBLIC = {
-    "core": {"config", "engine", "errors", "models"}
+    "core": {"config", "engine", "errors", "models", "updater", "version"}
     | {
         "load_app_config",
         "inspect_data_file",
@@ -114,6 +115,11 @@ def test_layer_import_boundaries(layer):
         ("agent", "import bridge.dss_client as dss", ("agent",), True),
         ("agent", "from bridge import create_bridge", ("agent",), False),
         ("ui", "from core.engine import analyze_step_files", ("ui",), False),
+        ("ui", "from core import updater", ("ui",), False),
+        ("agent", "from core.version import APP_VERSION", ("agent",), False),
+        ("ui", "from mcp import ClientSession", ("ui",), True),
+        ("agent", "from PySide6 import QtCore", ("agent",), True),
+        ("core", "from fastmcp import FastMCP", ("core",), True),
     ],
 )
 def test_import_guard_resolves_relative_and_from_imports(layer, source, package, expected):
@@ -151,8 +157,38 @@ def test_ui_maps_every_frozen_error_without_gui_import():
         and node.target.id == "ERROR_UI_MAP"
     ]
     assert isinstance(mapping, ast.Dict)
-    frozen = {code.value for code in ErrorCode}
-    assert len(frozen) == 21
+    frozen = {
+        "ERR_FILE_NOT_FOUND",
+        "ERR_FILE_EMPTY",
+        "ERR_INVALID_NUMERIC",
+        "ERR_ODD_SAMPLE_COUNT",
+        "ERR_SAMPLE_COUNT_MISMATCH",
+        "ERR_INVALID_CHANNEL_ORDER",
+        "ERR_UNSUPPORTED_FORMAT",
+        "ERR_INSUFFICIENT_SAMPLES",
+        "ERR_NO_VISIBLE_CURVES",
+        "ERR_EXPORT_FAILED",
+        "ERR_BRIDGE_DISABLED",
+        "ERR_BRIDGE_NOT_CONNECTED",
+        "ERR_BRIDGE_CONNECT_FAILED",
+        "ERR_BRIDGE_TIMEOUT",
+        "ERR_BRIDGE_PROCESS_EXITED",
+        "ERR_BRIDGE_PROTOCOL_ERROR",
+        "ERR_SYMBOL_NOT_FOUND",
+        "ERR_TYPE_MISMATCH",
+        "ERR_VALUE_OUT_OF_RANGE",
+        "ERR_SYMBOL_READ_ONLY",
+        "ERR_WRITE_CONFIRMATION_REQUIRED",
+        "ERR_UPDATE_INVALID_URL",
+        "ERR_UPDATE_CHECK_FAILED",
+        "ERR_UPDATE_MANIFEST_INVALID",
+        "ERR_UPDATE_DOWNLOAD_FAILED",
+        "ERR_UPDATE_HASH_MISMATCH",
+        "ERR_UPDATE_CANCELLED",
+        "ERR_UPDATE_LAUNCH_FAILED",
+    }
+    assert len(frozen) == 28
+    assert {code.value for code in ErrorCode} == frozen
     assert all(code.name == code.value and code.value.startswith("ERR_") for code in ErrorCode)
 
     def error_value(node):
@@ -176,3 +212,23 @@ def test_ui_maps_every_frozen_error_without_gui_import():
             text = fields[field]
             assert isinstance(text, ast.Constant) and isinstance(text.value, str), (code, field)
             assert text.value.strip(), (code, field)
+
+
+def test_core_imports_leave_gui_and_matplotlib_unloaded():
+    script = """
+import importlib
+import sys
+for name in ('core', 'core.config', 'core.version', 'core.updater', 'core.engine'):
+    importlib.import_module(name)
+    forbidden = {'matplotlib', 'PySide6', 'pyqtgraph'}
+    loaded = {module.split('.')[0] for module in sys.modules}
+    assert not loaded & forbidden, (name, loaded & forbidden)
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=ROOT,
+        capture_output=True,
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr.decode(errors="replace")

@@ -2,6 +2,9 @@
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from importlib.util import find_spec
@@ -13,6 +16,7 @@ import pytest
 from PIL import Image
 
 from agent.mcp_server import OptiScopeMCPService, create_mcp_server, run_mcp_server
+from tests.fixtures.mcp_stdio import ALIASES, PROTOCOLS, capture_stdio
 from tests.fixtures.step_waveforms import INITIAL, REF, generate
 
 TOOLS = {
@@ -24,6 +28,41 @@ TOOLS = {
     "ccs_read_symbol",
     "ccs_write_symbol",
 }
+
+
+@pytest.mark.parametrize("protocol", PROTOCOLS)
+@pytest.mark.parametrize("args", ALIASES, ids=["transport", "alias"])
+def test_source_stdio_wire_contract(protocol, args, tmp_path):
+    source = Path(__file__).resolve().parents[2] / "main.py"
+    home = tmp_path / "fastmcp"
+    home.mkdir()
+    env = dict(
+        os.environ,
+        FASTMCP_HOME=str(home),
+        FASTMCP_CHECK_FOR_UPDATES="off",
+        FASTMCP_SHOW_SERVER_BANNER="false",
+    )
+    capture_stdio(
+        [sys.executable, "-B", str(source), *args],
+        protocol,
+        cwd=tmp_path,
+        env=env,
+        evidence=tmp_path / "wire",
+    )
+
+
+@pytest.mark.parametrize("args", [("--mcp", "--stdio", "--transport", "sse"), ("--stdio",)])
+def test_stdio_cli_rejects_conflicting_or_desktop_use(args, tmp_path):
+    source = Path(__file__).resolve().parents[2] / "main.py"
+    result = subprocess.run(
+        [sys.executable, "-B", str(source), *args],
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 2 and not result.stdout
+    assert b"--stdio" in result.stderr
 
 
 def envelope(response, code=None):

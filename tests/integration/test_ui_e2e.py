@@ -1,8 +1,11 @@
 """Offscreen desktop acceptance; Qt signals, real workers, and Mock DSS only."""
 
+import re
+from datetime import datetime
 from importlib.util import find_spec
 from threading import Event, get_ident
 from time import monotonic
+from types import SimpleNamespace
 from xml.etree import ElementTree
 
 import pytest
@@ -83,7 +86,11 @@ def show_window(qt, app_config, mock_bridge, tmp_path, monkeypatch):
 
     def show(*, bridge_enabled=True):
         app_config["features"]["enable_dss_bridge"] = bridge_enabled
-        window = main_window.MainWindow(config=app_config, bridge=mock_bridge)
+        window = main_window.MainWindow(
+            config=app_config,
+            bridge=mock_bridge,
+            check_updates_on_startup=False,
+        )
         windows.append(window)
         window.show()
         app.processEvents()
@@ -102,8 +109,8 @@ def show_window(qt, app_config, mock_bridge, tmp_path, monkeypatch):
 
 
 def metric_names(window):
-    model = window.metrics_table_panel.source_model
-    return [model.item(row, 0).text() for row in range(model.rowCount())]
+    model = window.metrics_table_panel.table.model()
+    return [model.index(row, 0).data() for row in range(model.rowCount())]
 
 
 def plotted(window):
@@ -119,25 +126,35 @@ def initial_batch(qt, window, tmp_path):
     return captures, [path.stem for path in paths]
 
 
-def test_layout_six_panels_and_theme_switch(qt, show_window):
+def test_application_shell_and_theme_switch(qt, show_window):
     from ui.theme import DARK_THEME_NAME, LIGHT_THEME_NAME
 
     window = show_window()
-    assert (window.minimumWidth(), window.minimumHeight()) == (1280, 720)
-    window.resize(800, 500)
-    assert window.width() >= 1280 and window.height() >= 720
-    panels = (
-        window.file_config_panel,
-        window.curve_list_panel,
-        window.waveform_canvas,
-        window.metrics_table_panel,
-        window.dss_panel,
-        window.status_log_bar,
+    from ui.widgets.dock_workspace import StepWorkspaceWindow
+    from ui.widgets.dss_control_panel import DSSControlPanel
+    from ui.widgets.mcp_control_panel import MCPControlPanel
+
+    screen = qt[0].primaryScreen().availableGeometry()
+    assert window.windowTitle() == "OptiScope"
+    assert (window.minimumWidth(), window.minimumHeight()) == (
+        min(960, screen.width()),
+        min(600, screen.height()),
     )
-    assert len({id(panel) for panel in panels}) == 6
-    assert all(
-        panel is not None and window.isAncestorOf(panel) and panel.isVisible() for panel in panels
-    )
+    assert window.width() <= screen.width() and window.height() <= screen.height()
+    stack = window.page_stack
+    assert stack.count() == 3
+    assert isinstance(stack.widget(0), StepWorkspaceWindow)
+    assert isinstance(window.dss_panel, DSSControlPanel)
+    assert isinstance(window.mcp_panel, MCPControlPanel)
+    window.status_log_bar.bridge_label.click()
+    assert window.current_page_index == 1 and window.dss_panel.isVisible()
+    window.status_log_bar.mcp_label.click()
+    assert window.current_page_index == 2 and window.mcp_panel.isVisible()
+    window.switch_page(0)
+    assert stack.currentWidget() is window.step_workspace
+    assert {"检查更新…", "关于 OptiScope…"} <= {
+        action.text() for action in (window.check_update_action, window.about_action)
+    }
     view = window.waveform_canvas.plot_widget
     assert window.current_theme_name == LIGHT_THEME_NAME
     assert view.backgroundBrush().color().name() == "#ffffff"
@@ -147,6 +164,18 @@ def test_layout_six_panels_and_theme_switch(qt, show_window):
     window.theme_action.trigger()
     assert window.current_theme_name == LIGHT_THEME_NAME
     assert view.backgroundBrush().color().name() == "#ffffff"
+
+
+@pytest.mark.parametrize(("width", "height"), [(1280, 672), (960, 492)])
+def test_startup_frame_fits_available_geometry(qt, show_window, monkeypatch, width, height):
+    _, core, widgets = qt
+    available = core.QRect(40, 25, width, height)
+    screen = SimpleNamespace(availableGeometry=lambda: available)
+    monkeypatch.setattr(widgets.QApplication, "primaryScreen", lambda: screen)
+    window = show_window()
+    assert window.is_constrained_screen == (height < 600)
+    assert (window.minimumWidth(), window.minimumHeight()) == (960, min(600, height))
+    assert available.contains(window.frameGeometry()), (available, window.frameGeometry())
 
 
 def test_multifile_linkage_rename_visibility_and_new_batch(qt, show_window, tmp_path):
@@ -160,7 +189,8 @@ def test_multifile_linkage_rename_visibility_and_new_batch(qt, show_window, tmp_
     model = window.curve_list_panel.model
     refs, responses = model.item(0), model.item(1)
     assert (refs.rowCount(), responses.rowCount()) == (1, 2)
-    assert [responses.child(row).text() for row in range(2)] == metric_names(window) == names
+    assert [responses.child(row).text() for row in range(2)] == names
+    assert set(metric_names(window)) == set(names)
     ref_label = f"◆ {ref.label}"
     assert set(plotted(window)) == {ref_label, *names}
     assert list(plotted(window)[ref_label].yData[[0, -1]]) == [REF, REF]
@@ -169,15 +199,15 @@ def test_multifile_linkage_rename_visibility_and_new_batch(qt, show_window, tmp_
 
     responses.child(0).setText("Tuned loop")
     assert window.curve_list_panel.display_names()[first.series_id] == "Tuned loop"
-    assert metric_names(window) == ["Tuned loop", names[1]]
+    assert set(metric_names(window)) == {"Tuned loop", names[1]}
     assert set(plotted(window)) == {ref_label, "Tuned loop", names[1]}
     responses.child(0).setCheckState(core.Qt.CheckState.Unchecked)
     assert window.curve_list_panel.visibility_map()[first.series_id] is False
     assert set(plotted(window)) == {ref_label, names[1]}
-    assert metric_names(window) == ["Tuned loop", names[1]]
+    assert metric_names(window) == [names[1]]
     window.theme_action.trigger()
     assert set(plotted(window)) == {ref_label, names[1]}
-    assert metric_names(window) == ["Tuned loop", names[1]]
+    assert metric_names(window) == [names[1]]
     window.curve_list_panel.clear_vis_btn.click()
     assert not plotted(window)
     assert not window.export_action.isEnabled()
@@ -186,7 +216,7 @@ def test_multifile_linkage_rename_visibility_and_new_batch(qt, show_window, tmp_
     assert window.export_action.isEnabled()
 
     # New path reuses series_1, which must not inherit the old path's overrides.
-    window.load_step_files([str(captures["other_ref"])])
+    window.load_step_files([str(captures["other_ref"])], append=False)
     wait_workers(qt, window)
     assert len(window.bundle.series) == 1, logs(window)
     new_series = window.bundle.series[0]
@@ -283,15 +313,164 @@ def test_async_export_and_nonmodal_status(qt, show_window, tmp_path, monkeypatch
         assert "Publication loop" in target.read_text(encoding="utf-8")
 
 
-def test_dss_feature_off_hides_controls(qt, show_window, mock_bridge):
+def test_dss_feature_off_still_has_accessible_page(qt, show_window, mock_bridge):
     from ui.widgets.dss_control_panel import DSSControlPanel
 
     window = show_window(bridge_enabled=False)
-    assert not any(
-        panel.isVisible() and panel.isEnabled() for panel in window.findChildren(DSSControlPanel)
-    )
+    window.status_log_bar.bridge_label.click()
+    assert window.findChildren(DSSControlPanel) == [window.dss_panel]
+    assert window.dss_panel.isVisible()
+    assert not window.dss_panel.connect_btn.isEnabled()
     assert "功能关闭" in window.status_log_bar.bridge_label.text()
     assert mock_bridge.status().connected is False
+
+
+@pytest.mark.parametrize(
+    "dock_name",
+    [
+        "fileConfigDock",
+        "curveListDock",
+        "waveformDock",
+        "metricsDock",
+        "sessionLogDock",
+    ],
+)
+def test_dock_title_bar_is_reversible(qt, show_window, dock_name):
+    app, _, widgets = qt
+    workspace = show_window().step_workspace
+    assert len(workspace.findChildren(widgets.QDockWidget)) == 5
+    docks = workspace.docks()
+    dock = docks[dock_name]
+    dock.raise_()
+    title = dock.titleBarWidget()
+    for button in (title.collapse_btn, title.maximize_btn, title.float_btn, title.close_btn):
+        assert not button.icon().isNull() and button.toolTip()
+    initial_area = workspace.dockWidgetArea(dock)
+    title.collapse_btn.click()
+    assert dock.is_collapsed() and dock.content_widget.isHidden()
+    title.collapse_btn.click()
+    assert not dock.is_collapsed() and not dock.content_widget.isHidden()
+    title.maximize_btn.click()
+    assert dock.is_maximized()
+    assert all(other.isHidden() for other in docks.values() if other is not dock)
+    title.maximize_btn.click()
+    assert not dock.is_maximized()
+    assert not any(other.isHidden() for other in docks.values())
+    title.float_btn.click()
+    app.processEvents()
+    assert dock.isFloating()
+    title.float_btn.click()
+    assert not dock.isFloating() and workspace.dockWidgetArea(dock) == initial_area
+    title.close_btn.click()
+    assert dock.isHidden()
+    workspace.reset_default_layout()
+    assert not dock.isHidden() and not dock.isFloating()
+
+
+def test_append_then_single_batch_and_delete_key(qt, show_window, tmp_path, monkeypatch):
+    from PySide6.QtTest import QTest
+
+    _, core, widgets = qt
+    window = show_window()
+    captures = generate(tmp_path)
+    for file in ("standard", "same_ref", "other_ref"):
+        window.load_step_files([str(captures[file])])
+        wait_workers(qt, window)
+    first, middle, last = [row.series_id for row in window.bundle.series]
+    panel = window.curve_list_panel
+    selector = panel.tree.selectionModel()
+    flags = core.QItemSelectionModel.SelectionFlag
+
+    def select(*rows):
+        selector.clearSelection()
+        for row in rows:
+            selector.select(panel.model.item(1).child(row).index(), flags.Select | flags.Rows)
+
+    row_delete = panel.model.item(1).child(1, 2).index()
+    panel.tree.scrollTo(row_delete)
+    qt[0].processEvents()
+    rect = panel.tree.visualRect(row_delete)
+    assert rect.isValid()
+    QTest.mouseClick(panel.tree.viewport(), core.Qt.MouseButton.LeftButton, pos=rect.center())
+    assert [row.series_id for row in window.bundle.series] == [first, last]
+    assert len(metric_names(window)) == 2
+    panel.undo_btn.click()
+    assert len(window.bundle.series) == 3
+    select(next(i for i, row in enumerate(window.bundle.series) if row.series_id == middle))
+    QTest.keyClick(panel.tree, core.Qt.Key.Key_Delete)
+    assert [row.series_id for row in window.bundle.series] == [first, last]
+    assert len(metric_names(window)) == 2
+    monkeypatch.setattr(
+        widgets.QMessageBox, "question", lambda *_: widgets.QMessageBox.StandardButton.Yes
+    )
+    select(0, 1)
+    panel.delete_btn.click()
+    assert middle not in panel.visibility_map()
+    assert window.bundle is None and not metric_names(window) and not plotted(window)
+
+
+def test_styles_legend_and_wysiwyg_svg(qt, show_window, tmp_path):
+    _, core, _ = qt
+    window = show_window()
+    _, names = initial_batch(qt, window, tmp_path)
+    panel, canvas = window.curve_list_panel, window.waveform_canvas
+    ref_name = next(name for name in plotted(window) if name not in names)
+    assert [plotted(window)[name].opts["pen"].widthF() for name in names] == [2.4, 2.4]
+    assert plotted(window)[ref_name].opts["pen"].widthF() == 2.6
+    first = window.bundle.series[0].series_id
+    panel.apply_global_style(
+        "all_fdk", line_width=3.6, line_style="dash", color_action="uniform", color="#123456"
+    )
+    assert plotted(window)[names[1]].opts["pen"].widthF() == 3.6
+    assert plotted(window)[names[1]].opts["pen"].color().name() == "#123456"
+    for style, qt_style in [
+        ("solid", "SolidLine"),
+        ("dash", "DashLine"),
+        ("dot", "DotLine"),
+        ("dash_dot", "DashDotLine"),
+    ]:
+        panel.set_curve_style(first, color="#ab4137", line_width=4.1, line_style=style)
+        pen = plotted(window)[names[0]].opts["pen"]
+        assert (pen.color().name(), pen.widthF(), pen.style()) == (
+            "#ab4137",
+            4.1,
+            getattr(core.Qt.PenStyle, qt_style),
+        )
+    assert len(canvas.legend.items) == 3
+    canvas.legend_btn.click()
+    assert canvas.legend_mode == "collapsed_ref_only"
+    assert [label.text for _, label in canvas.legend.items] == [ref_name]
+    assert set(plotted(window)) == {*names, ref_name}
+    target = tmp_path / "style.svg"
+    window.export_plot_async(
+        PlotExportConfig(output_path=str(target), format="svg", collapse_legend_to_ref=True)
+    )
+    wait_workers(qt, window)
+    svg = target.read_text(encoding="utf-8")
+    assert "#ab4137" in svg and "#123456" in svg and "stroke-width: 4.1" in svg
+    assert window.bundle.merged_refs[0].label in svg and all(name not in svg for name in names)
+    panel.model.item(0).child(0).setCheckState(core.Qt.CheckState.Unchecked)
+    assert not canvas.legend.isVisible() and not canvas.legend.items
+    canvas.legend_btn.click()
+    assert canvas.legend_mode == "hidden" and not canvas.legend.isVisible()
+    canvas.legend_btn.click()
+    assert canvas.legend_mode == "expanded"
+    assert [label.text for _, label in canvas.legend.items] == names
+
+
+def test_two_log_models_show_local_time_with_offset(qt, show_window):
+    window = show_window()
+    window.status_log_bar.append_log("INFO", "QA", "clock", "check")
+    window.dss_panel._append_history(
+        symbol="counter", previous="0", requested="1", readback="1", verified="yes", outcome="ok"
+    )
+    for model in (window.status_log_bar.log_model, window.dss_panel.history_model):
+        assert model.horizontalHeaderItem(0).text() == "时间"
+        cell = model.item(model.rowCount() - 1, 0)
+        assert re.fullmatch(r"\d{2}:\d{2}:\d{2}", cell.text())
+        full = datetime.fromisoformat(cell.toolTip().replace(" +", "+").replace(" -", "-"))
+        assert full.utcoffset() == datetime.now().astimezone().utcoffset()
+        assert full.strftime("%H:%M:%S") == cell.text()
 
 
 def answer_confirmation(qt, button, *, approve):
