@@ -96,6 +96,7 @@ def build_application(
     argv: list[str] | None = None,
     config: Mapping[str, Any] | None = None,
     bridge: BaseTargetBridge | None = None,
+    persist_settings: bool = True,
 ) -> tuple[QApplication, MainWindow]:
     """Configure Qt high-DPI, icons, QApplication, and MainWindow."""
 
@@ -127,7 +128,11 @@ def build_application(
     if not icon.isNull():
         app.setWindowIcon(icon)
 
-    window = MainWindow(config=resolved_config, bridge=bridge)
+    window = MainWindow(
+        config=resolved_config,
+        bridge=bridge,
+        persist_settings=persist_settings,
+    )
     if not icon.isNull():
         window.setWindowIcon(icon)
     return app, window
@@ -176,6 +181,7 @@ def _run_desktop_mode(
         app, window = build_application(
             argv=[sys.argv[0], *qt_args],
             config=config,
+            persist_settings=not smoke_test,
         )
         if config_path and hasattr(window, "set_active_config_path"):
             window.set_active_config_path(config_path)

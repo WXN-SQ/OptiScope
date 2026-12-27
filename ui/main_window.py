@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, QRunnable, QSettings, QSize, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut, QShowEvent
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -129,6 +130,7 @@ class MainWindow(QMainWindow):
         *,
         config_path: str | Path | None = None,
         check_updates_on_startup: bool = True,
+        persist_settings: bool = True,
     ) -> None:
         super().__init__(parent)
         self._config: dict[str, Any] = (
@@ -138,7 +140,9 @@ class MainWindow(QMainWindow):
         self._bridge: BaseTargetBridge = (
             bridge if bridge is not None else create_bridge(self._config)
         )
-        self._settings = QSettings("OptiScope", "OptiScopeDesktop")
+        self._settings: QSettings | None = self._create_settings(
+            persist_settings=persist_settings
+        )
         self._thread_pool = QThreadPool(self)
         self._active_workers: set[_AsyncWorker] = set()
         self._import_generation = 0
@@ -148,6 +152,11 @@ class MainWindow(QMainWindow):
         self._closing = False
         self._nav_expanded = False
         self._constrained_screen = False
+        self._constrained_log_emitted = False
+        self._configured_min_size: tuple[int, int] = (960, 600)
+        self._configured_target_size: tuple[int, int] = (1920, 1080)
+        self._initial_frame_clamped = False
+        self._clamping_window = False
         self._update_dialog: UpdateDialog | None = None
 
         features = self._section("features")
@@ -190,7 +199,8 @@ class MainWindow(QMainWindow):
         self._configure_tab_order()
         self._apply_window_constraints(ui_cfg)
         self.apply_theme(self._theme.name)
-        self.step_workspace.restore_layout_v2(self._settings)
+        if self._settings is not None:
+            self.step_workspace.restore_layout_v2(self._settings)
 
         self.status_log_bar.append_log(
             "INFO",
@@ -201,12 +211,7 @@ class MainWindow(QMainWindow):
             f"MCP={'启用' if self._mcp_enabled else '关闭'}",
         )
         if self._constrained_screen:
-            self.status_log_bar.append_log(
-                "WARNING",
-                "Display",
-                "受限屏幕降级态",
-                "当前屏幕可用区小于标准最小窗口 960x600，已自动夹紧外框并启用面板折叠/滚动降级",
-            )
+            self._emit_constrained_screen_log()
 
         self._startup_update_timer = QTimer(self)
         self._startup_update_timer.setSingleShot(True)
@@ -253,11 +258,38 @@ class MainWindow(QMainWindow):
     def is_constrained_screen(self) -> bool:
         return self._constrained_screen
 
+    @staticmethod
+    def _create_settings(*, persist_settings: bool) -> QSettings | None:
+        ini_path = os.environ.get("OPTISCOPE_SETTINGS_INI", "").strip()
+        if ini_path:
+            return QSettings(ini_path, QSettings.Format.IniFormat)
+        if persist_settings:
+            return QSettings("OptiScope", "OptiScopeDesktop")
+        return None
+
+    def _emit_constrained_screen_log(self) -> None:
+        if self._constrained_log_emitted:
+            return
+        self._constrained_log_emitted = True
+        self.status_log_bar.append_log(
+            "WARNING",
+            "Display",
+            "受限屏幕降级态",
+            "当前屏幕可用区小于标准最小窗口 960x600，已自动夹紧外框并启用面板折叠/滚动降级",
+        )
+
     def _apply_window_constraints(self, ui_cfg: Mapping[str, Any]) -> None:
         raw_min = ui_cfg.get("min_window_size", [960, 600])
         raw_target = ui_cfg.get("target_resolution", [1920, 1080])
-        min_w, min_h = int(raw_min[0]), int(raw_min[1])
-        target_w, target_h = int(raw_target[0]), int(raw_target[1])
+        self._configured_min_size = (int(raw_min[0]), int(raw_min[1]))
+        self._configured_target_size = (int(raw_target[0]), int(raw_target[1]))
+        self._clamp_window_to_screen()
+
+    def _clamp_window_to_screen(self) -> None:
+        if self._clamping_window:
+            return
+        min_w, min_h = self._configured_min_size
+        target_w, target_h = self._configured_target_size
 
         screen = QApplication.primaryScreen()
         if screen is None:
@@ -266,23 +298,54 @@ class MainWindow(QMainWindow):
             return
 
         avail = screen.availableGeometry()
-        if avail.width() < min_w or avail.height() < min_h:
+        frame_geom = self.frameGeometry()
+        client_geom = self.geometry()
+        frame_w = max(0, frame_geom.width() - client_geom.width())
+        frame_h = max(0, frame_geom.height() - client_geom.height())
+
+        avail_client_w = max(1, avail.width() - frame_w)
+        avail_client_h = max(1, avail.height() - frame_h)
+
+        if avail_client_w < min_w or avail_client_h < min_h:
             self._constrained_screen = True
-            clamped_min_w = min(min_w, max(640, avail.width()))
-            clamped_min_h = min(min_h, max(360, avail.height()))
+            clamped_min_w = max(1, min(min_w, avail_client_w))
+            clamped_min_h = max(1, min(min_h, avail_client_h))
             self.setMinimumSize(clamped_min_w, clamped_min_h)
-            width = min(target_w, avail.width())
-            height = min(target_h, avail.height())
+            width = max(clamped_min_w, min(target_w, avail_client_w))
+            height = max(clamped_min_h, min(target_h, avail_client_h))
         else:
             self._constrained_screen = False
             self.setMinimumSize(min_w, min_h)
-            width = max(min_w, min(target_w, avail.width()))
-            height = max(min_h, min(target_h, avail.height()))
+            width = max(min_w, min(target_w, avail_client_w))
+            height = max(min_h, min(target_h, avail_client_h))
 
-        self.resize(width, height)
-        x = avail.x() + max(0, (avail.width() - width) // 2)
-        y = avail.y() + max(0, (avail.height() - height) // 2)
-        self.move(x, y)
+        frame_total_w = width + frame_w
+        frame_total_h = height + frame_h
+        x = avail.x() + max(0, (avail.width() - frame_total_w) // 2)
+        y = avail.y() + max(0, (avail.height() - frame_total_h) // 2)
+
+        self._clamping_window = True
+        try:
+            if self.width() != width or self.height() != height:
+                self.resize(width, height)
+            if (
+                self.x() != x
+                or self.y() != y
+                or frame_geom.x() != x
+                or frame_geom.y() != y
+            ):
+                self.move(x, y)
+        finally:
+            self._clamping_window = False
+
+        if self._constrained_screen and hasattr(self, "status_log_bar"):
+            self._emit_constrained_screen_log()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        if not self._initial_frame_clamped and not event.spontaneous():
+            self._initial_frame_clamped = True
+            self._clamp_window_to_screen()
 
     def _build_layout(
         self,
@@ -1531,7 +1594,9 @@ class MainWindow(QMainWindow):
 
         self._closing = True
         self._startup_update_timer.stop()
-        self.step_workspace.save_layout_v2(self._settings)
+        if self._settings is not None:
+            self.step_workspace.save_layout_v2(self._settings)
+            self._settings.sync()
         self._thread_pool.waitForDone(1500)
         try:
             status = self._bridge.status()
