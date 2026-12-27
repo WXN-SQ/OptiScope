@@ -57,6 +57,18 @@ def test_frozen_config_precedence(frozen_layout, tmp_path):
         load_app_config()
 
 
+def test_legacy_four_section_config_gets_updater_defaults(tmp_path):
+    from core.config import load_app_config
+    from core.updater import UpdaterConfig, parse_updater_config
+
+    path = write_config(tmp_path / "legacy.yaml", "legacy")
+    loaded = load_app_config(path)
+    assert set(loaded) == {"features", "step_analysis_defaults", "dss", "ui", "updater"}
+    assert parse_updater_config(loaded) == UpdaterConfig()
+    assert loaded["ui"]["theme"] == "legacy"
+    assert "updater" not in path.read_text(encoding="utf-8")
+
+
 def test_source_config_ignores_cwd_and_meipass(frozen_layout, monkeypatch):
     from core.config import load_app_config
 
@@ -156,9 +168,26 @@ def run_entry(tmp_path, monkeypatch, forbidden, body):
     monkeypatch.setenv("FASTMCP_TELEMETRY_MODE", "off")
     monkeypatch.setenv("FASTMCP_CHECK_FOR_UPDATES", "off")
     monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    desktop_isolation = (
+        """
+from PySide6.QtCore import QSettings
+from ui import main_window
+main_window.QSettings = lambda *_: QSettings('desktop.ini', QSettings.Format.IniFormat)
+"""
+        if "ui" not in forbidden
+        else ""
+    )
     child = subprocess.run(
-        [sys.executable, "-B", "-c", f"forbidden = {forbidden!r}\n" + IMPORT_TRAP
-         + textwrap.dedent(body) + "\nassert not attempted, attempted\n"],
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            f"forbidden = {forbidden!r}\n"
+            + IMPORT_TRAP
+            + desktop_isolation
+            + textwrap.dedent(body)
+            + "\nassert not attempted, attempted\n",
+        ],
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -172,32 +201,48 @@ def run_entry(tmp_path, monkeypatch, forbidden, body):
 
 
 def test_desktop_default_and_qt_passthrough(tmp_path, monkeypatch):
-    run_entry(tmp_path, monkeypatch, ("fastmcp", "agent"), """
+    run_entry(
+        tmp_path,
+        monkeypatch,
+        ("fastmcp", "agent"),
+        """
         real_build = main.build_application
         def build(argv, config):
             assert argv[1:] == ['-platform', 'offscreen']
             app, window = real_build(argv=argv, config=config)
+            window.cancel_startup_update_check()
             from PySide6.QtCore import QTimer
             assert os.environ['PYQTGRAPH_QT_LIB'] == 'PySide6'
             QTimer.singleShot(0, lambda: app.exit(17))
             return app, window
         main.build_application = build
         assert main.main(['-platform', 'offscreen']) == 17
-    """)
+    """,
+    )
 
 
 def test_desktop_smoke_uses_explicit_config_and_icon(tmp_path, monkeypatch):
     config = write_config(tmp_path / "custom.yaml", "optiscope_dark_blue")
-    output = run_entry(tmp_path, monkeypatch, ("fastmcp", "agent"), f"""
+    output = run_entry(
+        tmp_path,
+        monkeypatch,
+        ("fastmcp", "agent"),
+        f"""
         assert main.main(['--config', {str(config)!r}, '--smoke-test']) == 0
-    """)
+    """,
+    )
     assert "window=MainWindow" in output
     assert "theme=optiscope_dark_blue" in output
     assert "icon_loaded=True" in output
+    assert "version=0.2.0" in output
 
 
 def test_mcp_smoke_registers_seven_tools_and_closes(tmp_path, monkeypatch):
-    output = run_entry(tmp_path, monkeypatch, ("PySide6", "ui"), """
+    output = run_entry(
+        tmp_path,
+        monkeypatch,
+        ("PySide6", "ui"),
+        """
         import agent.mcp_server as mcp
         closed = []
         real_close = mcp.OptiScopeMCPService.close
@@ -218,15 +263,20 @@ def test_mcp_smoke_registers_seven_tools_and_closes(tmp_path, monkeypatch):
         mcp.create_mcp_server = create
         assert main.main(['--mcp', '--smoke-test']) == 0
         assert len(closed) == 1
-    """)
-    assert "tools=7" in output
+    """,
+    )
+    assert "version=0.2.0, tools=7" in output
 
 
 @pytest.mark.parametrize("transport", [None, "stdio", "sse", "streamable-http"])
 @pytest.mark.parametrize("missing", [True, False], ids=["windowed-none", "parent-pipes"])
 def test_mcp_dispatch_and_console_free_streams(tmp_path, monkeypatch, transport, missing):
     config = write_config(tmp_path / "mcp.yaml", "explicit_mcp")
-    run_entry(tmp_path, monkeypatch, ("PySide6", "ui"), f"""
+    run_entry(
+        tmp_path,
+        monkeypatch,
+        ("PySide6", "ui"),
+        f"""
         import agent.mcp_server as mcp
         original = sys.stdin, sys.stdout, sys.stderr
         expected_transport = {transport!r}
@@ -262,4 +312,5 @@ def test_mcp_dispatch_and_console_free_streams(tmp_path, monkeypatch, transport,
                 assert all(stream.closed for stream in seen)
         finally:
             sys.stdin, sys.stdout, sys.stderr = original
-    """)
+    """,
+    )

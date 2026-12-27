@@ -8,11 +8,13 @@ from pathlib import Path
 import pytest
 
 from core.engine import (
+    allocate_next_series_id,
     analyze_step_files,
     compute_step_metrics,
     deduplicate_refs,
     export_step_plot,
     parse_step_file,
+    rebuild_step_bundle,
 )
 from core.errors import OptiScopeError
 from core.models import PlotExportConfig, StepMetricsConfig, StepParseConfig
@@ -22,9 +24,9 @@ from tests.fixtures.step_waveforms import INITIAL, REF, STANDARD_HEADER, STANDAR
 def test_ac01_default_ccs_capture_metrics_and_plot(captures):
     source = str(captures["standard"])
     bundle = analyze_step_files([source])
-    data, = bundle.series
-    group, = bundle.merged_refs
-    metrics, = bundle.metrics
+    (data,) = bundle.series
+    (group,) = bundle.merged_refs
+    (metrics,) = bundle.metrics
     assert bundle.parse_config == StepParseConfig()
     assert bundle.metrics_config == StepMetricsConfig()
     assert Path(data.file_path).name == STANDARD_NAME
@@ -84,7 +86,8 @@ def test_ac03_merge_and_toggle_references_and_feedback_independently(captures):
     assert noisy.steady_state_error == pytest.approx(43)
 
     feedback_only = export_step_plot(
-        bundle, PlotExportConfig("feedback.svg", format="svg"),
+        bundle,
+        PlotExportConfig("feedback.svg", format="svg"),
         visibility_map={standard.series_id: False, same.series_id: True, other.series_id: False},
         ref_visibility_map={shared.ref_group_id: False, distinct.ref_group_id: False},
         display_names={same.series_id: "Tuned PID feedback"},
@@ -93,7 +96,8 @@ def test_ac03_merge_and_toggle_references_and_feedback_independently(captures):
     assert feedback_only.visible_ref_group_ids == []
     assert "Tuned PID feedback" in Path(feedback_only.output_path).read_text(encoding="utf-8")
     refs_only = export_step_plot(
-        bundle, PlotExportConfig("refs.svg", format="svg"),
+        bundle,
+        PlotExportConfig("refs.svg", format="svg"),
         visibility_map={item.series_id: False for item in bundle.series},
         ref_visibility_map={shared.ref_group_id: True, distinct.ref_group_id: False},
     )
@@ -106,12 +110,15 @@ def test_ac03_analysis_rename_id_precedes_path_fallback(captures):
     bundle = analyze_step_files(
         paths,
         display_names={
-            "series_1": "PID renamed by ID", paths[0]: "ignored", paths[1]: "PID renamed by path",
+            "series_1": "PID renamed by ID",
+            paths[0]: "ignored",
+            paths[1]: "PID renamed by path",
         },
     )
     assert [data.series_id for data in bundle.series] == ["series_1", "series_2"]
     assert [item.display_name for item in bundle.metrics] == [
-        "PID renamed by ID", "PID renamed by path",
+        "PID renamed by ID",
+        "PID renamed by path",
     ]
 
 
@@ -120,12 +127,19 @@ def test_ref_matching_is_pointwise_absolute_and_requires_matching_lengths(captur
     within = replace(baseline, series_id="close", ref=[REF + 0.5e-6] * 1000)
     outside = replace(baseline, series_id="far", ref=[REF + 2e-6, *baseline.ref[1:]])
     shorter = replace(
-        baseline, series_id="short", ref=baseline.ref[:-1], fdk=baseline.fdk[:-1],
-        x_axis=baseline.x_axis[:-1], sample_count_total=1998, sample_count_per_channel=999,
+        baseline,
+        series_id="short",
+        ref=baseline.ref[:-1],
+        fdk=baseline.fdk[:-1],
+        x_axis=baseline.x_axis[:-1],
+        sample_count_total=1998,
+        sample_count_per_channel=999,
     )
     groups = deduplicate_refs([baseline, within, outside, shorter])
     assert {frozenset(g.member_series_ids) for g in groups} == {
-        frozenset(("baseline", "close")), frozenset(("far",)), frozenset(("short",)),
+        frozenset(("baseline", "close")),
+        frozenset(("far",)),
+        frozenset(("short",)),
     }
 
 
@@ -140,7 +154,9 @@ def test_same_filename_in_one_batch_gets_numbered_defaults(captures):
         inputs.append(copy)
     bundle = analyze_step_files([str(path) for path in inputs])
     assert [metric.display_name for metric in bundle.metrics] == [
-        original.stem, f"{original.stem}#2", f"{original.stem}#3",
+        original.stem,
+        f"{original.stem}#2",
+        f"{original.stem}#3",
     ]
     assert len({data.series_id for data in bundle.series}) == 3
 
@@ -194,7 +210,9 @@ def test_ac04_skip_header_can_be_disabled_and_hex_length_mismatch_warns(captures
         ("standard", StepParseConfig(parser_name="not_registered"), "ERR_UNSUPPORTED_FORMAT"),
     ],
 )
-def test_ac04_rejects_invalid_files_and_parser_options(captures, assert_error, fixture, config, code):
+def test_ac04_rejects_invalid_files_and_parser_options(
+    captures, assert_error, fixture, config, code
+):
     with pytest.raises(OptiScopeError) as exc:
         parse_step_file(str(captures.get(fixture, Path("missing.dat"))), config)
     assert_error(exc.value, code)
@@ -235,15 +253,69 @@ def test_ac05_headless_agg_export_preserves_structured_metrics(captures, monkeyp
         else:
             assert ET.parse(output).getroot().tag == "{http://www.w3.org/2000/svg}svg"
         assert [asdict(item) for item in bundle.metrics] == before
-        recomputed = compute_step_metrics(bundle.series[0], display_name=bundle.metrics[0].display_name)
+        recomputed = compute_step_metrics(
+            bundle.series[0], display_name=bundle.metrics[0].display_name
+        )
         assert asdict(recomputed) == before[0]
+
+
+def test_v02_rebuild_keeps_ids_without_reparsing_and_merges_refs(captures):
+    assert allocate_next_series_id([]) == "series_1"
+    empty = rebuild_step_bundle([])
+    assert not (empty.series or empty.metrics or empty.merged_refs)
+    paths = [str(captures[name]) for name in ("standard", "other_ref", "same_ref")]
+    before = analyze_step_files(paths)
+    assert len(before.merged_refs) == 2
+    first, _, last = before.series
+    for path in paths:
+        Path(path).unlink()
+    after = rebuild_step_bundle([first, last], display_names={last.series_id: "Retained"})
+    ids = [row.series_id for row in after.series]
+    assert ids == ["series_1", "series_3"]
+    assert after.series[0] is first and after.series[1] is last
+    assert [metric.series_id for metric in after.metrics] == ids
+    assert after.metrics[1].display_name == "Retained"
+    assert after.merged_refs[0].member_series_ids == ids and len(after.merged_refs) == 1
+    assert allocate_next_series_id([*ids, "unrelated", "series_9"]) == "series_10"
+
+
+@pytest.mark.parametrize(
+    ("style", "dashed"), [("solid", False), ("dash", True), ("dot", True), ("dash_dot", True)]
+)
+def test_v02_agg_draws_frozen_styles_width_colors_and_ref_legend(captures, style, dashed):
+    bundle = analyze_step_files([str(captures["standard"])])
+    (series,) = bundle.series
+    (ref,) = bundle.merged_refs
+    outfile = captures["standard"].parent / f"{style}.svg"
+    config = PlotExportConfig(output_path=str(outfile), format="svg", collapse_legend_to_ref=True)
+    kwargs = {
+        "color_map": {series.series_id: "#519ade"},
+        "line_style_map": {series.series_id: style},
+        "line_width_map": {series.series_id: 4.7},
+    }
+    export_step_plot(bundle, config, **kwargs)
+    svg = ET.parse(outfile)
+    curve = [node.attrib["style"] for node in svg.iter() if "#519ade" in node.get("style", "")]
+    assert len(curve) == 1 and "stroke-width: 4.7" in curve[0]
+    assert ("stroke-dasharray" in curve[0]) == dashed
+    (legend,) = [node for node in svg.iter() if node.get("id") == "legend_1"]
+    labels = [node.text.strip() for node in legend.iter() if node.text and node.text.strip()]
+    assert not labels or series.default_name not in labels
+    svg_text = outfile.read_text(encoding="utf-8")
+    assert ref.label in svg_text and series.default_name not in svg_text
+    export_step_plot(bundle, config, ref_visibility_map={ref.ref_group_id: False}, **kwargs)
+    assert not any(node.get("id") == "legend_1" for node in ET.parse(outfile).iter())
+    with pytest.raises(OptiScopeError) as exc:
+        export_step_plot(bundle, config, line_width_map={series.series_id: float("nan")})
+    assert exc.value.code == "ERR_EXPORT_FAILED"
 
 
 def test_plot_failures_are_structured(captures, assert_error):
     bundle = analyze_step_files([str(captures["standard"])])
     with pytest.raises(OptiScopeError) as exc:
         export_step_plot(
-            bundle, PlotExportConfig("invisible.png"),
+            bundle,
+            PlotExportConfig("invisible.png"),
             visibility_map={bundle.series[0].series_id: False},
             ref_visibility_map={bundle.merged_refs[0].ref_group_id: False},
         )
