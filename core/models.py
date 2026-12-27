@@ -9,6 +9,13 @@ ChannelOrder = Literal["ref_then_fdk", "fdk_then_ref"]
 ExportFormat = Literal["png", "svg"]
 
 
+@dataclass
+class CurveStyleSpec:
+    color: str | None = None
+    line_width: float | None = None
+    line_style: str | None = None
+
+
 @dataclass(frozen=True)
 class StepParseConfig:
     skip_header: bool = True
@@ -95,6 +102,9 @@ class PlotExportConfig:
     axis: AxisConfig = field(default_factory=AxisConfig)
     show_grid: bool = True
     show_legend: bool = True
+    default_line_width: float = 2.2
+    ref_line_width: float = 2.4
+    collapse_legend_to_ref: bool = False
 
 
 @dataclass(frozen=True)
