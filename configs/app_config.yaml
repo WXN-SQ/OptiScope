@@ -51,5 +51,12 @@ ui:
   icon_png_path: "assets/icons/optiscope_icon.png"
   icon_ico_path: "assets/icons/optiscope_icon.ico"
   target_resolution: [1920, 1080]
-  min_window_size: [1280, 720]
+  min_window_size: [960, 600]
   max_recommended_curves: 12
+
+updater:
+  enabled: true
+  check_on_startup: true
+  manifest_url: "https://github.com/WXN-SQ/OptiScope/releases/latest/download/latest.json"
+  timeout_ms: 8000
+  allow_insecure_http_localhost: true
