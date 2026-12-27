@@ -1,4 +1,3 @@
-# -*- mode: python ; coding: utf-8 -*-
 """PyInstaller --onedir build specification for OptiScope."""
 
 from __future__ import annotations
@@ -143,7 +142,7 @@ a = Analysis(  # noqa: F821
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
-    runtime_hooks=[],
+    runtime_hooks=[str(PROJECT_ROOT / "packaging" / "rthook_mcp_lazy_qt.py")],
     excludes=excludes,
     noarchive=False,
     optimize=0,
