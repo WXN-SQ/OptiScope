@@ -1,4 +1,4 @@
-"""Unified desktop GUI and FastMCP entry point for OptiScope v1.1."""
+"""Unified desktop GUI and FastMCP entry point for OptiScope v0.2."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import yaml
 
 from core.config import load_app_config
+from core.version import APP_VERSION
 
 if TYPE_CHECKING:
     from PySide6.QtWidgets import QApplication
@@ -119,6 +120,7 @@ def build_application(
         )
         app = QApplication(argv if argv is not None else sys.argv)
     app.setApplicationName("OptiScope")
+    app.setApplicationVersion(APP_VERSION)
     app.setOrganizationName("OptiScope")
 
     icon = load_app_icon(resolved_config)
@@ -150,6 +152,19 @@ def _collect_registered_mcp_tools(server: Any) -> set[str]:
     raise RuntimeError("Unable to inspect registered tools on FastMCP server instance.")
 
 
+def _extract_server_version(server: Any) -> str | None:
+    """Read server version from FastMCP server or its underlying MCP server."""
+
+    direct = getattr(server, "version", None)
+    if direct is not None:
+        return str(direct)
+    inner = getattr(server, "_mcp_server", None)
+    inner_ver = getattr(inner, "version", None)
+    if inner_ver is not None:
+        return str(inner_ver)
+    return None
+
+
 def _run_desktop_mode(
     *,
     config_path: str | None,
@@ -162,6 +177,10 @@ def _run_desktop_mode(
             argv=[sys.argv[0], *qt_args],
             config=config,
         )
+        if config_path and hasattr(window, "set_active_config_path"):
+            window.set_active_config_path(config_path)
+        if smoke_test and hasattr(window, "cancel_startup_update_check"):
+            window.cancel_startup_update_check()
     except _RECOVERABLE_ERRORS as exc:
         if sys.stderr is not None:
             print(f"OptiScope desktop startup failed: {exc}", file=sys.stderr)
@@ -179,7 +198,8 @@ def _run_desktop_mode(
         theme_name = getattr(window, "current_theme_name", "unknown")
         print(
             f"OptiScope desktop smoke-test OK "
-            f"(window={type(window).__name__}, theme={theme_name}, icon_loaded=True)"
+            f"(version={APP_VERSION}, window={type(window).__name__}, "
+            f"theme={theme_name}, icon_loaded=True)"
         )
         return 0
     except _RECOVERABLE_ERRORS as exc:
@@ -199,6 +219,8 @@ def _run_mcp_mode(
     transport: Literal["stdio", "sse", "streamable-http"] | None,
     smoke_test: bool,
 ) -> int:
+    os.environ.setdefault("FASTMCP_CHECK_FOR_UPDATES", "off")
+    os.environ.setdefault("FASTMCP_SHOW_SERVER_BANNER", "false")
     with _guard_mcp_streams(transport):
         try:
             config = load_app_config(config_path) if config_path else load_app_config()
@@ -215,7 +237,26 @@ def _run_mcp_mode(
                         raise RuntimeError(
                             f"MCP tool registry mismatch (missing={missing}, extra={extra})."
                         )
-                    print(f"OptiScope MCP smoke-test OK (tools={len(registered)})")
+                    server_version = _extract_server_version(server)
+                    if server_version != APP_VERSION:
+                        raise RuntimeError(
+                            f"MCP server version mismatch: expected {APP_VERSION!r}, "
+                            f"got {server_version!r}."
+                        )
+                    forbidden_loaded = [
+                        mod
+                        for mod in ("matplotlib", "PySide6", "pyqtgraph")
+                        if mod in sys.modules
+                    ]
+                    if forbidden_loaded:
+                        raise RuntimeError(
+                            "Forbidden heavy modules loaded during MCP smoke-test: "
+                            f"{forbidden_loaded}"
+                        )
+                    print(
+                        f"OptiScope MCP smoke-test OK "
+                        f"(version={server_version}, tools={len(registered)})"
+                    )
                     return 0
                 finally:
                     close_fn = getattr(service, "close", None)
@@ -253,6 +294,11 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         help="Optional FastMCP transport override (requires --mcp)",
     )
     parser.add_argument(
+        "--stdio",
+        action="store_true",
+        help="Compatibility alias for --transport stdio (requires --mcp)",
+    )
+    parser.add_argument(
         "--smoke-test",
         action="store_true",
         help="Run startup self-check and exit without entering event/server loop",
@@ -273,15 +319,30 @@ def main(argv: list[str] | None = None) -> int:
                         file=sys.stderr,
                     )
             return 2
+        effective_transport: Literal["stdio", "sse", "streamable-http"] | None = args.transport
+        if args.stdio:
+            if args.transport is not None and args.transport != "stdio":
+                with _guard_mcp_streams(args.transport):
+                    if sys.stderr is not None:
+                        print(
+                            "Error: --stdio conflicts with "
+                            f"--transport {args.transport!r}.",
+                            file=sys.stderr,
+                        )
+                return 2
+            effective_transport = "stdio"
         return _run_mcp_mode(
             config_path=args.config,
-            transport=args.transport,
+            transport=effective_transport,
             smoke_test=args.smoke_test,
         )
 
-    if args.transport is not None:
+    if args.transport is not None or args.stdio:
         if sys.stderr is not None:
-            print("Error: --transport can only be used together with --mcp.", file=sys.stderr)
+            print(
+                "Error: --transport and --stdio can only be used together with --mcp.",
+                file=sys.stderr,
+            )
         return 2
 
     return _run_desktop_mode(

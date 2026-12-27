@@ -1,14 +1,14 @@
-"""TI CCS/DSS online parameter tuning control panel with write confirmation."""
+"""TI CCS/DSS online parameter tuning page with write confirmation and local time."""
 
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Signal
-from PySide6.QtGui import QStandardItem, QStandardItemModel
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QFrame,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -36,7 +35,9 @@ from bridge.base_bridge import (
     SymbolWriteResult,
 )
 from core.errors import ErrorCode
-from ui.theme import ThemePalette, get_error_ui_mapping
+from ui.theme import ThemePalette, format_local_timestamp, get_error_ui_mapping
+
+_ROLE_FULL_LOCAL_TS = Qt.ItemDataRole.UserRole + 1
 
 
 class ConfirmWriteDialog(QDialog):
@@ -55,10 +56,10 @@ class ConfirmWriteDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("确认写入 DSP 参数（高危操作）")
-        self.setMinimumWidth(420)
+        self.setMinimumWidth(400)
 
         layout = QVBoxLayout(self)
-        layout.setSpacing(10)
+        layout.setSpacing(8)
 
         warning = QLabel(
             "⚠ 即将向目标控制器写入在线参数，请仔细核对以下信息后确认。",
@@ -121,7 +122,7 @@ class _SymbolRowControls:
 
 
 class DSSControlPanel(QWidget):
-    """Right panel for TI CCS/DSS connection, guarded read/write, and history."""
+    """Top-level page for TI CCS/DSS connection, guarded read/write, and history."""
 
     connect_requested = Signal(str, str)
     disconnect_requested = Signal()
@@ -134,11 +135,16 @@ class DSSControlPanel(QWidget):
         dss_config: Mapping[str, Any] | None = None,
         bridge_mode: str = "mock",
         writable_symbols: Sequence[SymbolLimitSpec] = (),
+        *,
+        enabled: bool = True,
+        config_path: str | Path | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._dss_config = dict(dss_config or {})
         self._mode = bridge_mode
+        self._enabled = enabled
+        self._config_path = str(config_path) if config_path else "configs/app_config.yaml"
         self._connected = False
         self._connecting = False
         self._target_cpu = str(self._dss_config.get("target_cpu") or "")
@@ -151,36 +157,62 @@ class DSSControlPanel(QWidget):
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(6, 12, 12, 12)
-        outer.setSpacing(6)
+        outer.setContentsMargins(12, 10, 12, 10)
+        outer.setSpacing(8)
 
-        header_frame = QFrame(self)
-        header_frame.setProperty("panelCard", True)
-        header_frame.setMinimumHeight(36)
-        header_layout = QHBoxLayout(header_frame)
-        header_layout.setContentsMargins(10, 4, 10, 4)
-        header_layout.setSpacing(6)
+        # Page header
+        header_row = QHBoxLayout()
+        header_row.setSpacing(8)
 
-        self.title_label = QLabel("TI CCS / DSS 在线调参", header_frame)
-        self.title_label.setProperty("role", "panelTitle")
-        header_layout.addWidget(self.title_label)
+        self.title_label = QLabel("CCS / DSS 在线调试", self)
+        self.title_label.setProperty("role", "pageTitle")
+        header_row.addWidget(self.title_label)
 
-        self.mode_badge = QLabel(self._mode.upper(), header_frame)
+        self.feature_badge = QLabel(
+            "功能已启用" if self._enabled else "功能关闭", self
+        )
+        self.feature_badge.setProperty("role", "badge")
+        header_row.addWidget(self.feature_badge)
+
+        self.mode_badge = QLabel(self._mode.upper(), self)
         self.mode_badge.setProperty("role", "badge")
-        header_layout.addWidget(self.mode_badge)
+        header_row.addWidget(self.mode_badge)
 
-        header_layout.addStretch(1)
+        header_row.addStretch(1)
 
-        self.conn_status_label = QLabel("○ 已断开", header_frame)
+        self.conn_status_label = QLabel(
+            "○ 已断开" if self._enabled else "○ 功能关闭", self
+        )
         self.conn_status_label.setProperty("role", "secondary")
-        header_layout.addWidget(self.conn_status_label)
+        header_row.addWidget(self.conn_status_label)
 
-        self.collapse_btn = QToolButton(header_frame)
-        self.collapse_btn.setText("折叠")
-        self.collapse_btn.setToolTip("折叠或展开 DSS 调参面板")
-        self.collapse_btn.clicked.connect(lambda: self.set_collapsed(not self._collapsed))
-        header_layout.addWidget(self.collapse_btn)
-        outer.addWidget(header_frame)
+        self.open_cfg_btn = QPushButton("查看配置位置", self)
+        self.open_cfg_btn.setToolTip(f"打开生效配置目录：{self._config_path}")
+        self.open_cfg_btn.clicked.connect(self._open_config_location)
+        header_row.addWidget(self.open_cfg_btn)
+        outer.addLayout(header_row)
+
+        cfg_hint = QLabel(f"生效配置文件：{self._config_path}", self)
+        cfg_hint.setProperty("role", "secondary")
+        cfg_hint.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        outer.addWidget(cfg_hint)
+
+        self.disabled_banner = QLabel(
+            "⚠ 当前配置 features.enable_dss_bridge=false，CCS/DSS 桥接已关闭。"
+            "如需启用，请在外部编辑 app_config.yaml 将 enable_dss_bridge 设为 true 并重启软件"
+            "（UI 不直接修改配置文件）。",
+            self,
+        )
+        self.disabled_banner.setProperty("role", "warningBanner")
+        self.disabled_banner.setWordWrap(True)
+        self.disabled_banner.setVisible(not self._enabled)
+        outer.addWidget(self.disabled_banner)
+
+        self.global_error_banner = QLabel("", self)
+        self.global_error_banner.setProperty("role", "dangerBanner")
+        self.global_error_banner.setWordWrap(True)
+        self.global_error_banner.setVisible(False)
+        outer.addWidget(self.global_error_banner)
 
         self.body_scroll = QScrollArea(self)
         self.body_scroll.setWidgetResizable(True)
@@ -189,62 +221,83 @@ class DSSControlPanel(QWidget):
         body = QWidget(self.body_scroll)
         self.body_scroll.setWidget(body)
         body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setContentsMargins(0, 0, 4, 0)
         body_layout.setSpacing(10)
 
-        self.global_error_banner = QLabel("", body)
-        self.global_error_banner.setProperty("role", "dangerBanner")
-        self.global_error_banner.setWordWrap(True)
-        self.global_error_banner.setVisible(False)
-        body_layout.addWidget(self.global_error_banner)
+        # Section 1: Connection
+        conn_card = QFrame(body)
+        conn_card.setProperty("panelCard", True)
+        conn_layout = QVBoxLayout(conn_card)
+        conn_layout.setContentsMargins(10, 8, 10, 8)
+        conn_layout.setSpacing(6)
 
-        conn_group = QGroupBox("目标连接", body)
-        conn_layout = QVBoxLayout(conn_group)
-        conn_layout.setSpacing(8)
+        conn_title = QLabel("目标连接配置", conn_card)
+        conn_title.setProperty("role", "sectionTitle")
+        conn_layout.addWidget(conn_title)
+
         conn_form = QFormLayout()
         conn_form.setSpacing(6)
 
         ccxml_row = QHBoxLayout()
-        self.ccxml_edit = QLineEdit(str(self._dss_config.get("ccxml_path") or ""), conn_group)
+        self.ccxml_edit = QLineEdit(str(self._dss_config.get("ccxml_path") or ""), conn_card)
         self.ccxml_edit.setPlaceholderText("可选（留空使用桥接默认配置）")
         ccxml_row.addWidget(self.ccxml_edit, 1)
-        browse_ccxml = QToolButton(conn_group)
-        browse_ccxml.setText("…")
-        browse_ccxml.setToolTip("选择 .ccxml 目标配置文件")
-        browse_ccxml.clicked.connect(self._browse_ccxml)
-        ccxml_row.addWidget(browse_ccxml)
+        self.browse_ccxml_btn = QToolButton(conn_card)
+        self.browse_ccxml_btn.setText("…")
+        self.browse_ccxml_btn.setToolTip("选择 .ccxml 目标配置文件")
+        self.browse_ccxml_btn.clicked.connect(self._browse_ccxml)
+        ccxml_row.addWidget(self.browse_ccxml_btn)
         conn_form.addRow(".ccxml：", ccxml_row)
 
-        self.cpu_edit = QLineEdit(str(self._dss_config.get("target_cpu") or ""), conn_group)
+        self.cpu_edit = QLineEdit(str(self._dss_config.get("target_cpu") or ""), conn_card)
         self.cpu_edit.setPlaceholderText("例如 C28xx_CPU1（可选）")
         conn_form.addRow("目标 CPU：", self.cpu_edit)
         conn_layout.addLayout(conn_form)
 
         conn_btns = QHBoxLayout()
-        self.connect_btn = QPushButton("连接目标", conn_group)
+        self.connect_btn = QPushButton("连接目标", conn_card)
         self.connect_btn.setProperty("primary", True)
         self.connect_btn.clicked.connect(self._on_connect_clicked)
         conn_btns.addWidget(self.connect_btn)
 
-        self.disconnect_btn = QPushButton("断开连接", conn_group)
+        self.disconnect_btn = QPushButton("断开连接", conn_card)
         self.disconnect_btn.setEnabled(False)
         self.disconnect_btn.clicked.connect(self.disconnect_requested.emit)
         conn_btns.addWidget(self.disconnect_btn)
+        conn_btns.addStretch(1)
         conn_layout.addLayout(conn_btns)
-        body_layout.addWidget(conn_group)
+        body_layout.addWidget(conn_card)
 
-        self.symbols_group = QGroupBox("白名单参数读写", body)
-        self.symbols_layout = QVBoxLayout(self.symbols_group)
-        self.symbols_layout.setSpacing(8)
-        body_layout.addWidget(self.symbols_group)
+        # Section 2: Whitelisted symbols
+        sym_card = QFrame(body)
+        sym_card.setProperty("panelCard", True)
+        self.symbols_outer_layout = QVBoxLayout(sym_card)
+        self.symbols_outer_layout.setContentsMargins(10, 8, 10, 8)
+        self.symbols_outer_layout.setSpacing(6)
+        sym_title = QLabel("白名单参数读写（写入需人工二次确认与读回验证）", sym_card)
+        sym_title.setProperty("role", "sectionTitle")
+        self.symbols_outer_layout.addWidget(sym_title)
 
-        history_group = QGroupBox("本次会话改参历史", body)
-        history_layout = QVBoxLayout(history_group)
+        self.symbols_container = QWidget(sym_card)
+        self.symbols_layout = QVBoxLayout(self.symbols_container)
+        self.symbols_layout.setContentsMargins(0, 0, 0, 0)
+        self.symbols_layout.setSpacing(6)
+        self.symbols_outer_layout.addWidget(self.symbols_container)
+        body_layout.addWidget(sym_card)
+
+        # Section 3: Tuning history (local timezone)
+        hist_card = QFrame(body)
+        hist_card.setProperty("panelCard", True)
+        history_layout = QVBoxLayout(hist_card)
+        history_layout.setContentsMargins(10, 8, 10, 8)
         history_layout.setSpacing(6)
 
         hist_bar = QHBoxLayout()
+        hist_title = QLabel("本次会话改参历史", hist_card)
+        hist_title.setProperty("role", "sectionTitle")
+        hist_bar.addWidget(hist_title)
         hist_bar.addStretch(1)
-        copy_hist_btn = QToolButton(history_group)
+        copy_hist_btn = QToolButton(hist_card)
         copy_hist_btn.setText("复制历史")
         copy_hist_btn.clicked.connect(self._copy_history)
         hist_bar.addWidget(copy_hist_btn)
@@ -254,21 +307,30 @@ class DSSControlPanel(QWidget):
         self.history_model.setHorizontalHeaderLabels(
             ["时间", "模式/目标", "符号", "旧值", "请求值", "读回值", "校验", "结果/错误码"]
         )
-        self.history_table = QTableView(history_group)
+        self.history_table = QTableView(hist_card)
         self.history_table.setModel(self.history_model)
         self.history_table.setEditTriggers(QTableView.EditTrigger.NoEditTriggers)
         self.history_table.setAlternatingRowColors(True)
         self.history_table.verticalHeader().setVisible(False)
         self.history_table.verticalHeader().setDefaultSectionSize(24)
-        self.history_table.setMinimumHeight(140)
+        self.history_table.setMinimumHeight(130)
         header = self.history_table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setStretchLastSection(True)
         history_layout.addWidget(self.history_table)
-        body_layout.addWidget(history_group)
+        body_layout.addWidget(hist_card)
         body_layout.addStretch(1)
 
-        self.setMinimumSize(280, 520)
+    def focus_entry_widget(self) -> None:
+        if self._enabled and self.connect_btn.isEnabled():
+            self.connect_btn.setFocus(Qt.FocusReason.OtherFocusReason)
+        else:
+            self.open_cfg_btn.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _open_config_location(self) -> None:
+        cfg_path = Path(self._config_path)
+        folder = cfg_path.parent if cfg_path.exists() else Path.cwd()
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def _browse_ccxml(self) -> None:
         selected, _ = QFileDialog.getOpenFileName(
@@ -281,6 +343,8 @@ class DSSControlPanel(QWidget):
             self.ccxml_edit.setText(selected)
 
     def _on_connect_clicked(self) -> None:
+        if not self._enabled:
+            return
         self.clear_global_error()
         self.connect_requested.emit(
             self.ccxml_edit.text().strip(),
@@ -288,20 +352,10 @@ class DSSControlPanel(QWidget):
         )
 
     def set_collapsed(self, collapsed: bool) -> None:
-        self._collapsed = collapsed
-        self.body_scroll.setVisible(not collapsed)
-        self.conn_status_label.setVisible(not collapsed)
-        self.title_label.setText("DSS" if collapsed else "TI CCS / DSS 在线调参")
-        self.collapse_btn.setText("展开" if collapsed else "折叠")
-        if collapsed:
-            self.setMinimumSize(110, 36)
-            self.setMaximumWidth(132)
-            self.setMaximumHeight(16777215)
-        else:
-            self.setMinimumSize(280, 520)
-            self.setMaximumWidth(16777215)
-            self.setMaximumHeight(16777215)
-        self.collapse_toggled.emit(collapsed)
+        """Backward-compatible state hook (DSS now lives on its own full page)."""
+
+        self._collapsed = bool(collapsed)
+        self.collapse_toggled.emit(self._collapsed)
 
     def is_collapsed(self) -> bool:
         return self._collapsed
@@ -314,16 +368,16 @@ class DSSControlPanel(QWidget):
         self._symbol_rows.clear()
 
         if not specs:
-            empty = QLabel("当前配置没有可写白名单符号", self.symbols_group)
+            empty = QLabel("当前配置没有可写白名单符号", self.symbols_container)
             empty.setProperty("role", "secondary")
             self.symbols_layout.addWidget(empty)
             return
 
         for spec in specs:
-            card = QFrame(self.symbols_group)
+            card = QFrame(self.symbols_container)
             card.setProperty("workspaceBox", True)
             card_layout = QVBoxLayout(card)
-            card_layout.setContentsMargins(8, 8, 8, 8)
+            card_layout.setContentsMargins(8, 6, 8, 6)
             card_layout.setSpacing(4)
 
             title_row = QHBoxLayout()
@@ -353,7 +407,7 @@ class DSSControlPanel(QWidget):
             edit_row = QHBoxLayout()
             input_edit = QLineEdit(card)
             input_edit.setPlaceholderText(f"输入新 {spec.value_type} 值")
-            input_edit.setEnabled(spec.writable)
+            input_edit.setEnabled(self._enabled and spec.writable)
             edit_row.addWidget(input_edit, 1)
 
             read_btn = QPushButton("读取", card)
@@ -437,7 +491,7 @@ class DSSControlPanel(QWidget):
 
     def _on_write_clicked(self, symbol: str) -> None:
         row = self._symbol_rows.get(symbol)
-        if row is None or not self._connected:
+        if row is None or not self._connected or not self._enabled:
             return
         value, err = self._validate_symbol_input(row)
         if err or value is None:
@@ -456,18 +510,27 @@ class DSSControlPanel(QWidget):
         )
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.write_symbol_requested.emit(symbol, value)
+        else:
+            row.input_edit.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _sync_action_states(self) -> None:
-        self.connect_btn.setEnabled((not self._connected) and (not self._connecting))
-        self.disconnect_btn.setEnabled(self._connected and (not self._connecting))
-        self.ccxml_edit.setEnabled((not self._connected) and (not self._connecting))
-        self.cpu_edit.setEnabled((not self._connected) and (not self._connecting))
+        can_connect = self._enabled and (not self._connected) and (not self._connecting)
+        can_interact = self._enabled and self._connected and (not self._connecting)
+        self.connect_btn.setEnabled(can_connect)
+        self.disconnect_btn.setEnabled(can_interact)
+        self.ccxml_edit.setEnabled(can_connect)
+        self.browse_ccxml_btn.setEnabled(can_connect)
+        self.cpu_edit.setEnabled(can_connect)
+        if not self._enabled:
+            disabled_tip = "Bridge 功能未在 app_config.yaml 中启用"
+            self.connect_btn.setToolTip(disabled_tip)
+        else:
+            self.connect_btn.setToolTip("连接配置的 TI CCS/DSS 或 Mock 目标")
         for row in self._symbol_rows.values():
-            row.read_btn.setEnabled(self._connected and (not self._connecting))
+            row.input_edit.setEnabled(self._enabled and row.spec.writable)
+            row.read_btn.setEnabled(can_interact)
             if row.write_btn is not None:
-                row.write_btn.setEnabled(
-                    self._connected and (not self._connecting) and row.spec.writable
-                )
+                row.write_btn.setEnabled(can_interact and row.spec.writable)
 
     def set_connecting(self, connecting: bool) -> None:
         self._connecting = connecting
@@ -481,7 +544,9 @@ class DSSControlPanel(QWidget):
         self._mode = status.mode
         self._target_cpu = status.target_cpu or ""
         self.mode_badge.setText(status.mode.upper())
-        if status.connected:
+        if not self._enabled:
+            self.conn_status_label.setText("○ 功能关闭")
+        elif status.connected:
             cpu_info = f" ({status.target_cpu})" if status.target_cpu else ""
             self.conn_status_label.setText(f"● 已连接{cpu_info}")
             self.clear_global_error()
@@ -581,10 +646,15 @@ class DSSControlPanel(QWidget):
         verified: str,
         outcome: str,
     ) -> None:
-        ts = datetime.now(UTC).strftime("%H:%M:%S")
+        short_ts, full_iso = format_local_timestamp()
         target = f"{self._mode.upper()}/{self._target_cpu or '-'}"
-        items = [
-            QStandardItem(ts),
+
+        ts_item = QStandardItem(short_ts)
+        ts_item.setEditable(False)
+        ts_item.setToolTip(full_iso)
+        ts_item.setData(full_iso, _ROLE_FULL_LOCAL_TS)
+
+        other_items = [
             QStandardItem(target),
             QStandardItem(symbol),
             QStandardItem(previous),
@@ -593,17 +663,19 @@ class DSSControlPanel(QWidget):
             QStandardItem(verified),
             QStandardItem(outcome),
         ]
-        for item in items:
+        for item in other_items:
             item.setEditable(False)
-        self.history_model.appendRow(items)
+        self.history_model.appendRow([ts_item, *other_items])
         self.history_table.scrollToBottom()
 
     def _copy_history(self) -> None:
         lines: list[str] = []
         for row_idx in range(self.history_model.rowCount()):
-            cols = [
+            ts_item = self.history_model.item(row_idx, 0)
+            full_ts = str(ts_item.data(_ROLE_FULL_LOCAL_TS) or ts_item.text())
+            cols = [full_ts] + [
                 self.history_model.item(row_idx, col_idx).text()
-                for col_idx in range(self.history_model.columnCount())
+                for col_idx in range(1, self.history_model.columnCount())
             ]
             lines.append("\t".join(cols))
         clipboard = QApplication.clipboard()

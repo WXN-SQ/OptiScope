@@ -1,8 +1,10 @@
-"""FastMCP server exposing OptiScope's 7 frozen v1.0 tools."""
+"""FastMCP server exposing OptiScope's 7 frozen tools."""
 
 from __future__ import annotations
 
 import argparse
+import inspect
+import logging
 import math
 import os
 import sys
@@ -11,6 +13,10 @@ from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self, cast
+
+# Unconditionally suppress FastMCP update checks and stdout banners before any fastmcp import.
+os.environ.setdefault("FASTMCP_CHECK_FOR_UPDATES", "off")
+os.environ.setdefault("FASTMCP_SHOW_SERVER_BANNER", "false")
 
 from bridge.base_bridge import BaseTargetBridge, BridgeError, BridgeStatus
 from bridge.factory import create_bridge
@@ -25,6 +31,7 @@ from core.models import (
     StepMetricsConfig,
     StepParseConfig,
 )
+from core.version import APP_VERSION
 
 # Frozen 12-channel light curve palette (aligned with ui_spec_v1.0.md Section 3.4)
 _LIGHT_CURVE_COLORS: tuple[str, ...] = (
@@ -56,6 +63,7 @@ _RECOVERABLE_FALLBACK_ERRORS = (
 )
 
 try:
+    from pydantic import Field as _Field  # noqa: F401
     from pydantic import WithJsonSchema as _WithJsonSchema
 except ImportError:
     _SymbolWriteValue: Any = Any
@@ -564,9 +572,12 @@ def create_mcp_server(
             "(features.enable_mcp_server=false)."
         )
 
+    os.environ.setdefault("FASTMCP_CHECK_FOR_UPDATES", "off")
+    os.environ.setdefault("FASTMCP_SHOW_SERVER_BANNER", "false")
+
     from fastmcp import FastMCP
 
-    server = FastMCP("OptiScope")
+    server = FastMCP("OptiScope", version=APP_VERSION)
 
     @server.tool(name="inspect_data_file")
     def inspect_data_file_tool(
@@ -685,12 +696,31 @@ def create_mcp_server(
     return server
 
 
+def _ensure_stderr_logging() -> None:
+    """Redirect any stdout logging handlers to stderr so stdio JSON-RPC stays byte-clean."""
+
+    root_logger = logging.getLogger()
+    for handler in list(root_logger.handlers):
+        if isinstance(handler, logging.StreamHandler) and handler.stream is sys.stdout:
+            handler.setStream(sys.stderr)
+    for logger_obj in list(logging.Logger.manager.loggerDict.values()):
+        if not isinstance(logger_obj, logging.Logger):
+            continue
+        for handler in list(logger_obj.handlers):
+            if isinstance(handler, logging.StreamHandler) and handler.stream is sys.stdout:
+                handler.setStream(sys.stderr)
+
+
 def run_mcp_server(
     config: Mapping[str, Any] | None = None,
     bridge: BaseTargetBridge | None = None,
     transport: Literal["stdio", "sse", "streamable-http"] | None = None,
 ) -> int:
     """Start the FastMCP server if enabled in configuration."""
+
+    os.environ.setdefault("FASTMCP_CHECK_FOR_UPDATES", "off")
+    os.environ.setdefault("FASTMCP_SHOW_SERVER_BANNER", "false")
+    _ensure_stderr_logging()
 
     resolved_config = dict(config) if config is not None else load_app_config()
     features = resolved_config.get("features", {})
@@ -703,12 +733,19 @@ def run_mcp_server(
         return 0
 
     server = create_mcp_server(config=resolved_config, bridge=bridge)
+    _ensure_stderr_logging()
     service = getattr(server, "service", None)
     try:
+        run_kwargs: dict[str, Any] = {}
         if transport is not None:
-            server.run(transport=transport)
-        else:
-            server.run()
+            run_kwargs["transport"] = transport
+        run_sig = inspect.signature(server.run)
+        if "show_banner" in run_sig.parameters or any(
+            param.kind == inspect.Parameter.VAR_KEYWORD
+            for param in run_sig.parameters.values()
+        ):
+            run_kwargs["show_banner"] = False
+        server.run(**run_kwargs)
     finally:
         if isinstance(service, OptiScopeMCPService):
             service.close()
@@ -728,9 +765,24 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional FastMCP transport override",
     )
+    parser.add_argument(
+        "--stdio",
+        action="store_true",
+        help="Compatibility alias for --transport stdio",
+    )
     args = parser.parse_args(argv)
+    effective_transport = args.transport
+    if args.stdio:
+        if args.transport is not None and args.transport != "stdio":
+            print(
+                "Error: --stdio conflicts with --transport "
+                f"{args.transport!r}.",
+                file=sys.stderr,
+            )
+            return 2
+        effective_transport = "stdio"
     config = load_app_config(args.config) if args.config else load_app_config()
-    return run_mcp_server(config=config, transport=args.transport)
+    return run_mcp_server(config=config, transport=effective_transport)
 
 
 if __name__ == "__main__":
