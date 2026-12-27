@@ -61,6 +61,7 @@ _explicit_hiddenimports: list[str] = [
     "bridge.dss_client",
     "core.config",
     "core.engine",
+    "core.version",
     "core.updater",
     "core.parsers.ti_step_dat_parser",
     "core.analyzers.step_metrics",

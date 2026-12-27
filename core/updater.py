@@ -9,32 +9,35 @@ import re
 import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Literal
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .errors import OptiScopeError
+from .errors import ErrorCode, OptiScopeError
 
-try:
-    from .errors import (  # type: ignore[attr-defined]
-        ERR_UPDATE_CANCELLED,
-        ERR_UPDATE_CHECK_FAILED,
-        ERR_UPDATE_DOWNLOAD_FAILED,
-        ERR_UPDATE_HASH_MISMATCH,
-        ERR_UPDATE_INVALID_URL,
-        ERR_UPDATE_LAUNCH_FAILED,
-        ERR_UPDATE_MANIFEST_INVALID,
-    )
-except ImportError:  # Compatible with the v0.1 errors module during staged integration.
-    ERR_UPDATE_INVALID_URL = "ERR_UPDATE_INVALID_URL"
-    ERR_UPDATE_CHECK_FAILED = "ERR_UPDATE_CHECK_FAILED"
-    ERR_UPDATE_MANIFEST_INVALID = "ERR_UPDATE_MANIFEST_INVALID"
-    ERR_UPDATE_DOWNLOAD_FAILED = "ERR_UPDATE_DOWNLOAD_FAILED"
-    ERR_UPDATE_HASH_MISMATCH = "ERR_UPDATE_HASH_MISMATCH"
-    ERR_UPDATE_CANCELLED = "ERR_UPDATE_CANCELLED"
-    ERR_UPDATE_LAUNCH_FAILED = "ERR_UPDATE_LAUNCH_FAILED"
+ERR_UPDATE_INVALID_URL = getattr(
+    ErrorCode, "ERR_UPDATE_INVALID_URL", "ERR_UPDATE_INVALID_URL"
+)
+ERR_UPDATE_CHECK_FAILED = getattr(
+    ErrorCode, "ERR_UPDATE_CHECK_FAILED", "ERR_UPDATE_CHECK_FAILED"
+)
+ERR_UPDATE_MANIFEST_INVALID = getattr(
+    ErrorCode, "ERR_UPDATE_MANIFEST_INVALID", "ERR_UPDATE_MANIFEST_INVALID"
+)
+ERR_UPDATE_DOWNLOAD_FAILED = getattr(
+    ErrorCode, "ERR_UPDATE_DOWNLOAD_FAILED", "ERR_UPDATE_DOWNLOAD_FAILED"
+)
+ERR_UPDATE_HASH_MISMATCH = getattr(
+    ErrorCode, "ERR_UPDATE_HASH_MISMATCH", "ERR_UPDATE_HASH_MISMATCH"
+)
+ERR_UPDATE_CANCELLED = getattr(
+    ErrorCode, "ERR_UPDATE_CANCELLED", "ERR_UPDATE_CANCELLED"
+)
+ERR_UPDATE_LAUNCH_FAILED = getattr(
+    ErrorCode, "ERR_UPDATE_LAUNCH_FAILED", "ERR_UPDATE_LAUNCH_FAILED"
+)
 
 try:
     from .version import APP_VERSION
@@ -45,6 +48,9 @@ except ImportError:  # Compatible with the v0.1 tree during staged integration.
 UpdateStatus = Literal[
     "update_available", "up_to_date", "disabled", "unconfigured", "error"
 ]
+DEFAULT_MANIFEST_URL = (
+    "https://github.com/WXN-SQ/OptiScope/releases/latest/download/latest.json"
+)
 _SEMVER_RE = re.compile(r"^(?:v)?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _LOCAL_HTTP_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -53,9 +59,9 @@ _CHUNK_SIZE = 1024 * 1024
 
 @dataclass(frozen=True, slots=True)
 class UpdaterConfig:
-    enabled: bool = False
-    check_on_startup: bool = False
-    manifest_url: str = ""
+    enabled: bool = True
+    check_on_startup: bool = True
+    manifest_url: str = DEFAULT_MANIFEST_URL
     timeout_ms: int = 8000
     allow_insecure_http_localhost: bool = True
 
@@ -127,14 +133,14 @@ def parse_updater_config(app_config: Mapping[str, Any]) -> UpdaterConfig:
             raise TypeError(f"updater.{name} must be a boolean")
         return value
 
-    manifest_url = raw.get("manifest_url", "")
+    manifest_url = raw.get("manifest_url", DEFAULT_MANIFEST_URL)
     if manifest_url is None:
         manifest_url = ""
     if not isinstance(manifest_url, str):
         raise TypeError("updater.manifest_url must be a string")
     return UpdaterConfig(
-        enabled=_boolean("enabled", False),
-        check_on_startup=_boolean("check_on_startup", False),
+        enabled=_boolean("enabled", True),
+        check_on_startup=_boolean("check_on_startup", True),
         manifest_url=manifest_url.strip(),
         timeout_ms=timeout_ms,
         allow_insecure_http_localhost=_boolean("allow_insecure_http_localhost", True),
@@ -336,8 +342,27 @@ def download_and_verify_installer(
 
     if timeout_ms <= 0:
         raise ValueError("timeout_ms must be positive")
+    filename = manifest.filename
+    windows_name = PureWindowsPath(filename) if isinstance(filename, str) else None
+    if (
+        not isinstance(filename, str)
+        or filename in {"", ".", ".."}
+        or "/" in filename
+        or "\\" in filename
+        or ":" in filename
+        or Path(filename).name != filename
+        or windows_name is None
+        or windows_name.drive
+        or windows_name.name != filename
+    ):
+        raise OptiScopeError(
+            ERR_UPDATE_MANIFEST_INVALID,
+            "Installer filename is invalid",
+            {"filename": str(filename)},
+            recoverable=True,
+        )
     destination = Path(dest_dir)
-    final_path = destination / manifest.installer_filename
+    final_path = destination / filename
     part_path = final_path.with_name(f"{final_path.name}.part")
     destination.mkdir(parents=True, exist_ok=True)
     part_path.unlink(missing_ok=True)

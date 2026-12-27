@@ -47,7 +47,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 ; Excluding this path is essential: the dedicated entry below preserves user edits.
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "configs\app_config.yaml"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Excludes: "\configs\app_config.yaml"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#ProjectRoot}\configs\app_config.yaml"; DestDir: "{app}\configs"; DestName: "app_config.yaml"; Flags: onlyifdoesntexist uninsneveruninstall
 
 [Icons]
