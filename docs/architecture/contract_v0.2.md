@@ -40,7 +40,8 @@
     timeout_ms: 8000
     allow_insecure_http_localhost: true
   ```
-- `ui.min_window_size` 默认值由 `[1280, 720]` 下调为 `[960, 600]`，并在启动时按主屏 `availableGeometry()` 自动夹紧，根治 `1080p@150%`（可用高度 `672–680 px`）被任务栏遮挡问题。
+- `ui.min_window_size` 默认值由 `[1280, 720]` 下调为 `[960, 600]`，并在启动时按主屏 `availableGeometry()` **扣除真实窗口外框开销（`frameGeometry - geometry`）后动态夹紧客户端最小尺寸与外框**，确保含边框外框严格落入 `availableGeometry()`，根治 `1080p@150%`（可用高度 `672–680 px`）被任务栏遮挡及 `+4 px` 外框越界问题。
+- 桌面入口 `main.build_application(..., *, persist_settings: bool = True)` 与 `MainWindow(..., *, persist_settings: bool = True)` 支持在 `--smoke-test` 下默认禁用 `HKCU` 注册表 `QSettings` 读写（置 `None`），并支持通过环境变量 `OPTISCOPE_SETTINGS_INI` 重定向至临时 INI 文件做持久化隔离测试。
 - 冻结态配置查找优先级不变：`--config <path>` > `<exe_dir>/configs/app_config.yaml` > `<exe_dir>/app_config.yaml` > `<_MEIPASS>/configs/app_config.yaml`（在 PyInstaller 6 `--onedir` 中 `_MEIPASS` 指向 `<exe_dir>/_internal`）。
 
 ---
@@ -195,12 +196,13 @@
    - `assets/icons/optiscope_icon.png`：`256×256` RGBA 优化 PNG（`packaging/generate_icons.py` 生成）。
    - `assets/icons/optiscope_icon.ico`：6 帧（`16/32/48/64/128/256`）PNG 帧压缩 ICO。
    - 验收硬门槛：`size(optiscope_icon.png) + size(optiscope_icon.ico) < 153600` 字节（`< 150 KB`）。
-2. **PyInstaller `--onedir`（`packaging/optiscope.spec`）**：
+2. **PyInstaller `--onedir`（`packaging/optiscope.spec`、`packaging/rthook_mcp_lazy_qt.py`）**：
    - 由 `--onefile` 迁移为 `--onedir`（`EXE(..., exclude_binaries=True)` + `COLLECT(..., name="OptiScope")`），产物输出至 `dist/OptiScope/OptiScope.exe` + `dist/OptiScope/_internal/`。
+   - 注册自定义运行时钩子 `packaging/rthook_mcp_lazy_qt.py`，在 `--mcp` 启动分支跳过 PyInstaller 内置 `pyi_rth_pyside6` 的 `PySide6.QtCore` 预载，确保冻结态 `--mcp --smoke-test` 严格零 Qt/Matplotlib 加载。
    - 保留 `console=False` 与图标绑定，内嵌 `_internal/configs/app_config.yaml`、`_internal/assets/icons/*`、`_internal/bridge/dss_server.js` 及 `PySide6.QtSvg` / `fastmcp` / `mcp` 元数据。
 3. **Inno Setup 6 安装包（`packaging/optiscope.iss`）**：
    - 输出 `dist/installer/OptiScope_Setup_v0.2.0.exe`（LZMA2 固实压缩 `Compression=lzma2/ultra64`，目标体积 `45–65 MB`）。
-   - 默认安装路径 `C:\OptiScope`（无空格无中文，亦支持自定义及用户级/管理员级平滑安装），提供桌面快捷方式（可选）、开始菜单项、卸载项与 `AppId` 固定值以支持覆盖升级。
+   - 默认安装路径 `C:\OptiScope`（无空格无中文，配置 `PrivilegesRequired=lowest` 与 `PrivilegesRequiredOverridesAllowed=dialog commandline`，支持非管理员免 UAC 静默安装及管理员覆盖），提供桌面快捷方式（可选）、开始菜单项、卸载项与 `AppId` 固定值以支持覆盖升级。
    - **配置保护铁律**：将默认 `configs\app_config.yaml` 安装到 `{app}\configs\app_config.yaml` 并加 **`Flags: onlyifdoesntexist uninsneveruninstall`**（升级覆盖绝不覆盖用户已改的 `app_config.yaml`！）；程序内 `_internal\configs\app_config.yaml` 随版本更新作为兜底。
    - 支持 `/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS` 静默升级与自动重启。
 4. **一键构建脚本（`packaging/build_exe.py`）**：
@@ -215,6 +217,6 @@
 | **阶段 0** | 架构主管 Arthur | `WXN-SQ/develop_optiScope_Ethan` | `docs/architecture/contract_v0.2.md`, `docs/requirements/REQ-20261226-002.md`, `pyproject.toml`, `configs/app_config.yaml` | 契约冻结基线 |
 | **阶段 1A** | UI/UX 设计师 Maya | `WXN-SQ/optiscope-ui-spec-v02` | `docs/design/ui_spec_v0.2.md` | AC-04, AC-05, AC-06, AC-07 |
 | **阶段 1B** | 数据引擎工程师 Owen | `WXN-SQ/optiscope-core-v02` | `core/version.py`, `core/__init__.py`, `core/errors.py`, `core/config.py`, `core/models.py`, `core/engine.py`, `core/plotters/step_plotter.py` | AC-03(懒加载), AC-05, AC-06 |
-| **阶段 1C** | 工具链专员 Victor | `WXN-SQ/optiscope-toolchain-v02` | `core/updater.py`, `assets/design/optiscope_icon_master.png`, `assets/icons/optiscope_icon.png`, `assets/icons/optiscope_icon.ico`, `packaging/generate_icons.py`, `packaging/optiscope.spec`, `packaging/optiscope.iss`, `packaging/build_exe.py`（只读核验 `bridge/dss_client.py` 兼容 `--onedir`，必要时同步最小补丁） | AC-01, AC-02 |
+| **阶段 1C / 3** | 工具链专员 Victor | `WXN-SQ/optiscope-toolchain-v02` / `-fix` | `core/updater.py`, `assets/design/optiscope_icon_master.png`, `assets/icons/optiscope_icon.png`, `assets/icons/optiscope_icon.ico`, `packaging/generate_icons.py`, `packaging/optiscope.spec`, `packaging/rthook_mcp_lazy_qt.py`, `packaging/optiscope.iss`, `packaging/build_exe.py`（只读核验 `bridge/dss_client.py` 兼容 `--onedir`，必要时同步最小补丁） | AC-01, AC-02, AC-03 |
 | **阶段 2** | 集成开发工程师 Liam | `WXN-SQ/optiscope-app-v02` | `agent/mcp_server.py`, `main.py`, `ui/**`, `docs/OptiScope_使用说明书.md` | AC-02(UI), AC-03, AC-04, AC-05, AC-06, AC-07, AC-08 |
 | **阶段 3** | QA 工程师 Rachel | `WXN-SQ/optiscope-qa-v02` | `tests/**`（含本地 Mock HTTP 更新测试、干净 `FASTMCP_HOME` STDIO 握手实测、Inno Setup 实机构建与安装升级保配置验收） | AC-01 ~ AC-08 全量验收 |
