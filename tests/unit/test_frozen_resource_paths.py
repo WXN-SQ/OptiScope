@@ -207,9 +207,11 @@ def test_desktop_default_and_qt_passthrough(tmp_path, monkeypatch):
         ("fastmcp", "agent"),
         """
         real_build = main.build_application
-        def build(argv, config):
+        persistence_modes = []
+        def build(argv, config, *, persist_settings: bool = True):
+            persistence_modes.append(persist_settings)
             assert argv[1:] == ['-platform', 'offscreen']
-            app, window = real_build(argv=argv, config=config)
+            app, window = real_build(argv=argv, config=config, persist_settings=persist_settings)
             window.cancel_startup_update_check()
             from PySide6.QtCore import QTimer
             assert os.environ['PYQTGRAPH_QT_LIB'] == 'PySide6'
@@ -217,6 +219,7 @@ def test_desktop_default_and_qt_passthrough(tmp_path, monkeypatch):
             return app, window
         main.build_application = build
         assert main.main(['-platform', 'offscreen']) == 17
+        assert len(persistence_modes) == 1 and persistence_modes[0] is True
     """,
     )
 
@@ -228,7 +231,14 @@ def test_desktop_smoke_uses_explicit_config_and_icon(tmp_path, monkeypatch):
         monkeypatch,
         ("fastmcp", "agent"),
         f"""
+        real_build = main.build_application
+        persistence_modes = []
+        def build(argv, config, *, persist_settings: bool = True):
+            persistence_modes.append(persist_settings)
+            return real_build(argv=argv, config=config, persist_settings=persist_settings)
+        main.build_application = build
         assert main.main(['--config', {str(config)!r}, '--smoke-test']) == 0
+        assert len(persistence_modes) == 1 and persistence_modes[0] is False
     """,
     )
     assert "window=MainWindow" in output

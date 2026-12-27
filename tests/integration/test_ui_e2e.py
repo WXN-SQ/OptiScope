@@ -126,6 +126,12 @@ def initial_batch(qt, window, tmp_path):
     return captures, [path.stem for path in paths]
 
 
+def available_client_size(window, available):
+    # Qt minimum sizes apply to the client area, while the screen must fit the frame.
+    frame_overhead = window.frameGeometry().size() - window.size()
+    return available.size() - frame_overhead
+
+
 def test_application_shell_and_theme_switch(qt, show_window):
     from ui.theme import DARK_THEME_NAME, LIGHT_THEME_NAME
 
@@ -134,13 +140,14 @@ def test_application_shell_and_theme_switch(qt, show_window):
     from ui.widgets.dss_control_panel import DSSControlPanel
     from ui.widgets.mcp_control_panel import MCPControlPanel
 
-    screen = qt[0].primaryScreen().availableGeometry()
+    available = qt[0].primaryScreen().availableGeometry()
+    client_size = available_client_size(window, available)
     assert window.windowTitle() == "OptiScope"
-    assert (window.minimumWidth(), window.minimumHeight()) == (
-        min(960, screen.width()),
-        min(600, screen.height()),
+    assert window.minimumSize() == qt[1].QSize(
+        min(960, client_size.width()),
+        min(600, client_size.height()),
     )
-    assert window.width() <= screen.width() and window.height() <= screen.height()
+    assert available.contains(window.frameGeometry()), (available, window.frameGeometry())
     stack = window.page_stack
     assert stack.count() == 3
     assert isinstance(stack.widget(0), StepWorkspaceWindow)
@@ -173,8 +180,12 @@ def test_startup_frame_fits_available_geometry(qt, show_window, monkeypatch, wid
     screen = SimpleNamespace(availableGeometry=lambda: available)
     monkeypatch.setattr(widgets.QApplication, "primaryScreen", lambda: screen)
     window = show_window()
+    client_size = available_client_size(window, available)
     assert window.is_constrained_screen == (height < 600)
-    assert (window.minimumWidth(), window.minimumHeight()) == (960, min(600, height))
+    assert window.minimumSize() == core.QSize(
+        min(960, client_size.width()),
+        min(600, client_size.height()),
+    )
     assert available.contains(window.frameGeometry()), (available, window.frameGeometry())
 
 
