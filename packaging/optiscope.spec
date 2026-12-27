@@ -1,12 +1,12 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller --onefile build specification for OptiScope v1.1."""
+"""PyInstaller --onedir build specification for OptiScope."""
 
 from __future__ import annotations
 
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
+from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 
 PROJECT_ROOT = Path(SPECPATH).resolve().parent  # noqa: F821
 ICON_PATH = PROJECT_ROOT / "assets" / "icons" / "optiscope_icon.ico"
@@ -44,23 +44,6 @@ def _safe_collect_data_files(package_names: tuple[str, ...]) -> list[tuple[str, 
     return collected
 
 
-def _safe_collect_submodules(
-    package_name: str,
-    *,
-    exclude_prefixes: tuple[str, ...] = (),
-) -> list[str]:
-    try:
-        return collect_submodules(
-            package_name,
-            filter=lambda name: not any(
-                name == prefix or name.startswith(f"{prefix}.")
-                for prefix in exclude_prefixes
-            ),
-        )
-    except (ImportError, OSError, RuntimeError, ValueError):
-        return []
-
-
 datas: list[tuple[str, str]] = [
     (str(PROJECT_ROOT / "configs" / "app_config.yaml"), "configs"),
     (str(PROJECT_ROOT / "assets" / "icons" / "optiscope_icon.ico"), "assets/icons"),
@@ -78,6 +61,8 @@ _explicit_hiddenimports: list[str] = [
     "bridge.dss_client",
     "core.config",
     "core.engine",
+    "core.version",
+    "core.updater",
     "core.parsers.ti_step_dat_parser",
     "core.analyzers.step_metrics",
     "core.plotters.step_plotter",
@@ -95,9 +80,10 @@ _explicit_hiddenimports: list[str] = [
     "PySide6.QtGui",
     "PySide6.QtWidgets",
     "PySide6.QtSvg",
+    "PySide6.QtOpenGL",
+    "PySide6.QtOpenGLWidgets",
     "pyqtgraph",
     "pyqtgraph.Qt",
-    "pyqtgraph.Qt.PySide6",
     "matplotlib.backends.backend_agg",
     "matplotlib.backends.backend_svg",
     # FastMCP / ASGI stack
@@ -130,8 +116,6 @@ hiddenimports: list[str] = list(
     dict.fromkeys(
         [
             *_explicit_hiddenimports,
-            *_safe_collect_submodules("fastmcp", exclude_prefixes=("fastmcp.testing",)),
-            *_safe_collect_submodules("mcp"),
         ]
     )
 )
@@ -142,7 +126,13 @@ excludes: list[str] = [
     "PyQt5",
     "PyQt6",
     "PySide2",
+    "PySide6.QtPdf",
+    "PySide6.QtQml",
+    "PySide6.QtQuick",
+    "PySide6.QtTest",
+    "PySide6.QtVirtualKeyboard",
     "tkinter",
+    "pyqtgraph.opengl",
 ]
 
 a = Analysis(  # noqa: F821
@@ -159,13 +149,38 @@ a = Analysis(  # noqa: F821
     optimize=0,
 )
 
+
+def _runtime_artifact_required(entry: tuple[str, str, str]) -> bool:
+    """Discard Qt feature families that the Widgets + QtSvg application never loads."""
+
+    destination = entry[0].replace("\\", "/").lower()
+    unwanted_files = {
+        "pyside6/opengl32sw.dll",
+        "pyside6/qt6pdf.dll",
+        "pyside6/qt6qml.dll",
+        "pyside6/qt6qmlmeta.dll",
+        "pyside6/qt6qmlmodels.dll",
+        "pyside6/qt6qmlworkerscript.dll",
+        "pyside6/qt6quick.dll",
+        "pyside6/qt6virtualkeyboard.dll",
+        "pyside6/plugins/imageformats/qpdf.dll",
+        "pyside6/plugins/platforminputcontexts/qtvirtualkeyboardplugin.dll",
+    }
+    return (
+        destination not in unwanted_files
+        and not destination.startswith("pyside6/translations/")
+        and "/matplotlib/mpl-data/sample_data/" not in f"/{destination}"
+    )
+
+
+a.binaries = [entry for entry in a.binaries if _runtime_artifact_required(entry)]
+a.datas = [entry for entry in a.datas if _runtime_artifact_required(entry)]
+
 pyz = PYZ(a.pure)  # noqa: F821
 
 exe = EXE(  # noqa: F821
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
     name="OptiScope",
     debug=False,
@@ -181,4 +196,15 @@ exe = EXE(  # noqa: F821
     codesign_identity=None,
     entitlements_file=None,
     icon=str(ICON_PATH),
+    exclude_binaries=True,
+)
+
+coll = COLLECT(  # noqa: F821
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name="OptiScope",
 )
