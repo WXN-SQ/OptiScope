@@ -1,4 +1,4 @@
-"""Interactive pyqtgraph waveform canvas and headless Agg export dialogs."""
+"""Interactive pyqtgraph waveform canvas, 3-state legend, and Agg export dialogs."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 import pyqtgraph as pg
-from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QKeyEvent, QMouseEvent, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -31,14 +31,21 @@ from PySide6.QtWidgets import (
 )
 
 from core.models import AxisConfig, ExportFormat, PlotExportConfig, StepAnalysisBundle
+from ui.icons import render_svg_icon
 from ui.theme import (
+    DEFAULT_FDK_LINE_WIDTH,
+    DEFAULT_REF_LINE_WIDTH,
     LIGHT_PALETTE,
     QT_PEN_STYLE_MAP,
+    SELECTED_FDK_LINE_WIDTH,
     LineStyleName,
     ThemePalette,
     format_axis_title,
     format_crosshair_value,
 )
+
+LegendMode = Literal["expanded", "collapsed_ref_only", "hidden"]
+_LEGEND_CYCLE: tuple[LegendMode, ...] = ("expanded", "collapsed_ref_only", "hidden")
 
 
 class ChartSettingsDialog(QDialog):
@@ -52,11 +59,11 @@ class ChartSettingsDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("图表坐标与标题设置")
-        self.setMinimumWidth(380)
+        self.setMinimumWidth(360)
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
-        form.setSpacing(8)
+        form.setSpacing(6)
 
         self.title_edit = QLineEdit(title, self)
         self.title_edit.setPlaceholderText("可选，留空不显示标题")
@@ -106,11 +113,11 @@ class ExportPlotDialog(QDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("导出高清图表（matplotlib Agg）")
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(440)
 
         layout = QVBoxLayout(self)
         form = QFormLayout()
-        form.setSpacing(8)
+        form.setSpacing(6)
 
         self.format_combo = QComboBox(self)
         self.format_combo.addItem("PNG 光栅图 (*.png)", "png")
@@ -171,6 +178,8 @@ class ExportPlotDialog(QDialog):
         self.dpi_spin.setValue(initial_config.dpi)
         form.addRow("DPI（PNG）：", self.dpi_spin)
 
+        opts_col = QVBoxLayout()
+        opts_col.setSpacing(4)
         opts_row = QHBoxLayout()
         self.grid_check = QCheckBox("显示网格", self)
         self.grid_check.setChecked(initial_config.show_grid)
@@ -179,10 +188,20 @@ class ExportPlotDialog(QDialog):
         opts_row.addWidget(self.grid_check)
         opts_row.addWidget(self.legend_check)
         opts_row.addStretch(1)
-        form.addRow("显示选项：", opts_row)
+        opts_col.addLayout(opts_row)
+
+        self.collapse_legend_check = QCheckBox("折叠图例（仅参考曲线）", self)
+        self.collapse_legend_check.setChecked(initial_config.collapse_legend_to_ref)
+        self.collapse_legend_check.setEnabled(initial_config.show_legend)
+        self.collapse_legend_check.setToolTip(
+            "仅在图例中列出可见的参考曲线（ref），适用于大量响应曲线叠加导出"
+        )
+        self.legend_check.toggled.connect(self.collapse_legend_check.setEnabled)
+        opts_col.addWidget(self.collapse_legend_check)
+        form.addRow("显示选项：", opts_col)
 
         bg_note = QLabel(
-            "背景风格：v1.0 固定导出白底科研出版风格（深色导出计划于 v1.1 支持）",
+            "导出将同步当前每条曲线的颜色、线宽与线型设置（白底出版风格）。",
             self,
         )
         bg_note.setProperty("role", "secondary")
@@ -259,6 +278,8 @@ class ExportPlotDialog(QDialog):
             raw_fmt if raw_fmt in ("png", "svg") else "png",
         )
         title_text = self.title_edit.text().strip() or None
+        show_legend = self.legend_check.isChecked()
+        collapse_legend = show_legend and self.collapse_legend_check.isChecked()
         return PlotExportConfig(
             output_path=self.path_edit.text().strip(),
             format=fmt,
@@ -273,15 +294,19 @@ class ExportPlotDialog(QDialog):
                 y_unit=self.y_unit_edit.text().strip(),
             ),
             show_grid=self.grid_check.isChecked(),
-            show_legend=self.legend_check.isChecked(),
+            show_legend=show_legend,
+            default_line_width=DEFAULT_FDK_LINE_WIDTH,
+            ref_line_width=DEFAULT_REF_LINE_WIDTH,
+            collapse_legend_to_ref=collapse_legend,
         )
 
 
 class WaveformCanvas(QWidget):
-    """Center-top interactive waveform plot using pyqtgraph."""
+    """Interactive waveform plot using pyqtgraph with SVG icon toolbar & 3-state legend."""
 
     export_requested = Signal(object)
     axis_config_changed = Signal(object, str)
+    global_style_requested = Signal()
     status_message = Signal(str)
 
     def __init__(
@@ -300,11 +325,13 @@ class WaveformCanvas(QWidget):
         self._display_names: dict[str, str] = {}
         self._color_map: dict[str, str] = {}
         self._line_style_map: dict[str, LineStyleName] = {}
+        self._line_width_map: dict[str, float] = {}
         self._selected_id = ""
         self._has_visible_curves = False
         self._exporting = False
         self._space_panning = False
         self._crosshair_enabled = True
+        self._legend_mode: LegendMode = "expanded"
         self._last_export_config = PlotExportConfig(
             output_path="",
             format="png",
@@ -314,6 +341,9 @@ class WaveformCanvas(QWidget):
             axis=self._axis_config,
             show_grid=True,
             show_legend=True,
+            default_line_width=DEFAULT_FDK_LINE_WIDTH,
+            ref_line_width=DEFAULT_REF_LINE_WIDTH,
+            collapse_legend_to_ref=False,
         )
         self._fdk_items: dict[str, pg.PlotDataItem] = {}
         self._ref_items: dict[str, pg.PlotDataItem] = {}
@@ -321,62 +351,100 @@ class WaveformCanvas(QWidget):
         self._build_ui()
         self.apply_theme(self._theme)
 
+    @property
+    def legend_mode(self) -> LegendMode:
+        return self._legend_mode
+
+    def _make_icon_btn(
+        self,
+        tooltip: str,
+        accessible_name: str,
+        *,
+        checkable: bool = False,
+        checked: bool = False,
+    ) -> QToolButton:
+        btn = QToolButton(self)
+        btn.setCheckable(checkable)
+        if checkable:
+            btn.setChecked(checked)
+        btn.setIconSize(QSize(16, 16))
+        btn.setFixedSize(26, 24)
+        btn.setToolTip(tooltip)
+        btn.setAccessibleName(accessible_name)
+        btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        return btn
+
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 12, 6, 6)
-        layout.setSpacing(6)
+        layout.setContentsMargins(4, 4, 4, 4)
+        layout.setSpacing(4)
 
         toolbar = QHBoxLayout()
-        toolbar.setSpacing(6)
+        toolbar.setContentsMargins(2, 0, 2, 0)
+        toolbar.setSpacing(2)
 
-        self.zoom_btn = QToolButton(self)
-        self.zoom_btn.setText("框选缩放")
-        self.zoom_btn.setCheckable(True)
-        self.zoom_btn.setChecked(True)
-        self.zoom_btn.setToolTip("左键框选区域缩放（按住 Space+左键可临时平移）")
+        self.zoom_btn = self._make_icon_btn(
+            "框选缩放（按住 Space+左键可临时平移）",
+            "框选缩放",
+            checkable=True,
+            checked=True,
+        )
         self.zoom_btn.clicked.connect(lambda: self._set_interaction_mode("zoom"))
         toolbar.addWidget(self.zoom_btn)
 
-        self.pan_btn = QToolButton(self)
-        self.pan_btn.setText("平移")
-        self.pan_btn.setCheckable(True)
-        self.pan_btn.setToolTip("左键拖动平移视图，滚轮以指针为中心缩放")
+        self.pan_btn = self._make_icon_btn(
+            "平移视图（滚轮以指针为中心缩放）",
+            "平移视图",
+            checkable=True,
+        )
         self.pan_btn.clicked.connect(lambda: self._set_interaction_mode("pan"))
         toolbar.addWidget(self.pan_btn)
 
-        self.reset_btn = QToolButton(self)
-        self.reset_btn.setText("重置视图")
-        self.reset_btn.setToolTip("重置坐标范围（或在绘图区双击）")
+        self.reset_btn = self._make_icon_btn(
+            "重置视图（Ctrl+0 或双击绘图区）",
+            "重置视图",
+        )
         self.reset_btn.clicked.connect(self.reset_view)
         toolbar.addWidget(self.reset_btn)
 
-        self.crosshair_btn = QToolButton(self)
-        self.crosshair_btn.setText("十字光标")
-        self.crosshair_btn.setCheckable(True)
-        self.crosshair_btn.setChecked(True)
-        self.crosshair_btn.setToolTip("显示/隐藏十字光标（按 Esc 快速隐藏）")
+        self.crosshair_btn = self._make_icon_btn(
+            "十字光标（按 Esc 快速隐藏）",
+            "十字光标",
+            checkable=True,
+            checked=True,
+        )
         self.crosshair_btn.toggled.connect(self._on_crosshair_toggled)
         toolbar.addWidget(self.crosshair_btn)
 
-        self.grid_btn = QToolButton(self)
-        self.grid_btn.setText("网格")
-        self.grid_btn.setCheckable(True)
-        self.grid_btn.setChecked(True)
-        self.grid_btn.setToolTip("显示/隐藏主网格线")
+        self.grid_btn = self._make_icon_btn(
+            "显示/隐藏网格线",
+            "网格线",
+            checkable=True,
+            checked=True,
+        )
         self.grid_btn.toggled.connect(self._on_grid_toggled)
         toolbar.addWidget(self.grid_btn)
 
-        self.legend_btn = QToolButton(self)
-        self.legend_btn.setText("图例")
-        self.legend_btn.setCheckable(True)
-        self.legend_btn.setChecked(True)
-        self.legend_btn.setToolTip("显示/隐藏右上角可拖动图例")
-        self.legend_btn.toggled.connect(self._on_legend_toggled)
+        self.legend_btn = self._make_icon_btn(
+            "图例：展开全部（点击切换至折叠仅参考曲线）",
+            "图例三态切换",
+            checkable=True,
+            checked=True,
+        )
+        self.legend_btn.clicked.connect(self.cycle_legend_mode)
         toolbar.addWidget(self.legend_btn)
 
-        self.settings_btn = QToolButton(self)
-        self.settings_btn.setText("图表设置")
-        self.settings_btn.setToolTip("编辑标题及 X/Y 轴标签与单位")
+        self.global_style_btn = self._make_icon_btn(
+            "全局曲线样式（线宽 / 线型 / 配色）",
+            "全局曲线样式",
+        )
+        self.global_style_btn.clicked.connect(self.global_style_requested.emit)
+        toolbar.addWidget(self.global_style_btn)
+
+        self.settings_btn = self._make_icon_btn(
+            "图表坐标与标题设置（Ctrl+,）",
+            "图表设置",
+        )
         self.settings_btn.clicked.connect(self._open_chart_settings)
         toolbar.addWidget(self.settings_btn)
 
@@ -384,21 +452,23 @@ class WaveformCanvas(QWidget):
 
         self.coord_label = QLabel("光标：—", self)
         self.coord_label.setProperty("role", "secondary")
-        self.coord_label.setMinimumWidth(160)
+        self.coord_label.setMinimumWidth(130)
         self.coord_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         toolbar.addWidget(self.coord_label)
 
-        self.quick_export_btn = QToolButton(self)
-        self.quick_export_btn.setText("快速导出")
+        self.quick_export_btn = self._make_icon_btn(
+            "快速导出（需至少显示一条曲线）",
+            "快速导出",
+        )
         self.quick_export_btn.setEnabled(False)
-        self.quick_export_btn.setToolTip("需至少显示一条曲线后可导出")
         self.quick_export_btn.clicked.connect(self.trigger_quick_export)
         toolbar.addWidget(self.quick_export_btn)
 
-        self.custom_export_btn = QToolButton(self)
-        self.custom_export_btn.setText("导出…")
+        self.custom_export_btn = self._make_icon_btn(
+            "导出高清图表…（Ctrl+Shift+E）",
+            "导出图表",
+        )
         self.custom_export_btn.setEnabled(False)
-        self.custom_export_btn.setToolTip("打开自定义 PNG/SVG 导出对话框")
         self.custom_export_btn.clicked.connect(self.open_export_dialog)
         toolbar.addWidget(self.custom_export_btn)
 
@@ -410,11 +480,11 @@ class WaveformCanvas(QWidget):
         empty_frame = QFrame(self)
         empty_frame.setProperty("workspaceBox", True)
         empty_layout = QVBoxLayout(empty_frame)
-        self.empty_label = QLabel("拖入 .dat / .txt 或点击左上角“选择文件”导入数据", empty_frame)
+        self.empty_label = QLabel("拖入 .dat / .txt 或点击“添加文件”导入数据", empty_frame)
         self.empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_label.setProperty("role", "panelTitle")
         self.empty_sub_label = QLabel(
-            "支持批量阶跃响应对比、缩放/平移/十字光标与高清 PNG/SVG 导出",
+            "支持多文件追加对比、线宽线型自定义、图例折叠与高清 PNG/SVG 导出",
             empty_frame,
         )
         self.empty_sub_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -457,7 +527,7 @@ class WaveformCanvas(QWidget):
         self.stack.setCurrentIndex(0)
 
         self._update_axis_labels()
-        self.setMinimumSize(560, 300)
+        self.setMinimumSize(300, 180)
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         if watched in (self.plot_widget, self.plot_widget.viewport()):
@@ -517,8 +587,63 @@ class WaveformCanvas(QWidget):
             alpha=self._theme.grid_alpha if checked else 0.0,
         )
 
-    def _on_legend_toggled(self, checked: bool) -> None:
-        self.legend.setVisible(checked)
+    def cycle_legend_mode(self) -> None:
+        idx = _LEGEND_CYCLE.index(self._legend_mode)
+        next_mode = _LEGEND_CYCLE[(idx + 1) % len(_LEGEND_CYCLE)]
+        self.set_legend_mode(next_mode)
+
+    def set_legend_mode(self, mode: LegendMode) -> None:
+        if mode not in _LEGEND_CYCLE:
+            return
+        self._legend_mode = mode
+        self._rebuild_legend()
+        self._refresh_legend_button()
+
+    def _refresh_legend_button(self) -> None:
+        if self._legend_mode == "expanded":
+            self.legend_btn.setChecked(True)
+            self.legend_btn.setIcon(render_svg_icon("legend-expanded", theme=self._theme))
+            self.legend_btn.setToolTip("图例：已展开全部曲线（点击切换为折叠仅显示 ref）")
+            self.legend_btn.setAccessibleName("图例：已展开全部；激活后折叠仅参考曲线")
+        elif self._legend_mode == "collapsed_ref_only":
+            self.legend_btn.setChecked(True)
+            self.legend_btn.setIcon(render_svg_icon("legend-ref", theme=self._theme))
+            self.legend_btn.setToolTip("图例：已折叠仅参考曲线 ref（点击切换为隐藏）")
+            self.legend_btn.setAccessibleName("图例：已折叠仅参考曲线；激活后隐藏")
+        else:
+            self.legend_btn.setChecked(False)
+            self.legend_btn.setIcon(render_svg_icon("legend-hidden", theme=self._theme))
+            self.legend_btn.setToolTip("图例：已隐藏（点击切换为展开全部）")
+            self.legend_btn.setAccessibleName("图例：已隐藏；激活后展开全部")
+
+    def _rebuild_legend(self) -> None:
+        """Rebuild LegendItem according to 3-state legend_mode while preserving item.name()."""
+
+        self.legend.clear()
+        if self._legend_mode == "hidden":
+            self.legend.setVisible(False)
+            return
+
+        if self._legend_mode == "collapsed_ref_only":
+            if not self._ref_items:
+                self.legend.setVisible(False)
+                if self._has_visible_curves:
+                    self.status_message.emit("图例已折叠：当前无可见参考曲线，已隐藏空图例框")
+                return
+            for item in self._ref_items.values():
+                self.legend.addItem(item, item.name())
+            self.legend.setVisible(True)
+            return
+
+        # expanded
+        has_any = False
+        for item in self._ref_items.values():
+            self.legend.addItem(item, item.name())
+            has_any = True
+        for item in self._fdk_items.values():
+            self.legend.addItem(item, item.name())
+            has_any = True
+        self.legend.setVisible(has_any)
 
     def _on_mouse_moved(self, scene_pos: Any) -> None:
         if not self._crosshair_enabled or self.stack.currentIndex() != 1:
@@ -544,6 +669,9 @@ class WaveformCanvas(QWidget):
             self._title = title
             self._update_axis_labels()
             self.axis_config_changed.emit(self._axis_config, self._title)
+
+    def open_chart_settings(self) -> None:
+        self._open_chart_settings()
 
     def _update_axis_labels(self) -> None:
         color = self._theme.text_secondary
@@ -575,8 +703,8 @@ class WaveformCanvas(QWidget):
             tip = "请至少勾选一条参考曲线或响应曲线后再导出"
         else:
             tip = "调用 matplotlib Agg 无头导出高清 PNG/SVG"
-        self.quick_export_btn.setToolTip(tip)
-        self.custom_export_btn.setToolTip(tip)
+        self.quick_export_btn.setToolTip(f"快速导出：{tip}")
+        self.custom_export_btn.setToolTip(f"导出图表…（Ctrl+Shift+E）：{tip}")
 
     def set_bundle(
         self,
@@ -586,8 +714,9 @@ class WaveformCanvas(QWidget):
         display_names: Mapping[str, str],
         color_map: Mapping[str, str],
         line_style_map: Mapping[str, LineStyleName],
+        line_width_map: Mapping[str, float] | None = None,
     ) -> None:
-        """Render or refresh curves according to visibility, names, and theme styles."""
+        """Render or refresh curves according to visibility, names, and styles."""
 
         self._bundle = bundle
         self._visibility_map = dict(visibility_map)
@@ -595,6 +724,7 @@ class WaveformCanvas(QWidget):
         self._display_names = dict(display_names)
         self._color_map = dict(color_map)
         self._line_style_map = dict(line_style_map)
+        self._line_width_map = dict(line_width_map or {})
         self._redraw_curves(auto_range=True)
 
     def update_display(
@@ -604,6 +734,7 @@ class WaveformCanvas(QWidget):
         display_names: Mapping[str, str],
         color_map: Mapping[str, str],
         line_style_map: Mapping[str, LineStyleName],
+        line_width_map: Mapping[str, float] | None = None,
     ) -> None:
         """Update curves without resetting the user's current zoom/pan view."""
 
@@ -612,7 +743,18 @@ class WaveformCanvas(QWidget):
         self._display_names = dict(display_names)
         self._color_map = dict(color_map)
         self._line_style_map = dict(line_style_map)
+        if line_width_map is not None:
+            self._line_width_map = dict(line_width_map)
         self._redraw_curves(auto_range=False)
+
+    def _effective_fdk_width(self, series_id: str) -> float:
+        base = float(self._line_width_map.get(series_id, DEFAULT_FDK_LINE_WIDTH))
+        if series_id == self._selected_id:
+            return max(SELECTED_FDK_LINE_WIDTH, base + 0.8)
+        return base
+
+    def _effective_ref_width(self, ref_group_id: str) -> float:
+        return float(self._line_width_map.get(ref_group_id, DEFAULT_REF_LINE_WIDTH))
 
     def _redraw_curves(self, *, auto_range: bool) -> None:
         for item in list(self._fdk_items.values()) + list(self._ref_items.values()):
@@ -625,9 +767,9 @@ class WaveformCanvas(QWidget):
             not self._bundle.series and not self._bundle.merged_refs
         ):
             self._has_visible_curves = False
-            self.empty_label.setText("拖入 .dat / .txt 或点击左上角“选择文件”导入数据")
+            self.empty_label.setText("拖入 .dat / .txt 或点击“添加文件”导入数据")
             self.empty_sub_label.setText(
-                "支持批量阶跃响应对比、缩放/平移/十字光标与高清 PNG/SVG 导出"
+                "支持多文件追加对比、线宽线型自定义、图例折叠与高清 PNG/SVG 导出"
             )
             self.stack.setCurrentIndex(0)
             self._update_export_buttons()
@@ -638,9 +780,10 @@ class WaveformCanvas(QWidget):
             if not self._ref_visibility_map.get(group.ref_group_id, True):
                 continue
             ref_color = self._color_map.get(group.ref_group_id, self._theme.ref_color)
+            ref_style = self._line_style_map.get(group.ref_group_id, "dash")
             pen = QPen(QColor(ref_color))
-            pen.setWidthF(2.0)
-            pen.setStyle(Qt.PenStyle.DashLine)
+            pen.setWidthF(self._effective_ref_width(group.ref_group_id))
+            pen.setStyle(QT_PEN_STYLE_MAP.get(ref_style, Qt.PenStyle.DashLine))
             pen.setCosmetic(True)
             curve = self.plot_item.plot(
                 group.x_axis,
@@ -656,10 +799,9 @@ class WaveformCanvas(QWidget):
                 continue
             color_hex = self._color_map.get(series.series_id, self._theme.action_primary)
             style_name = self._line_style_map.get(series.series_id, "solid")
-            width = 2.4 if series.series_id == self._selected_id else 1.6
             pen = QPen(QColor(color_hex))
-            pen.setWidthF(width)
-            pen.setStyle(QT_PEN_STYLE_MAP[style_name])
+            pen.setWidthF(self._effective_fdk_width(series.series_id))
+            pen.setStyle(QT_PEN_STYLE_MAP.get(style_name, Qt.PenStyle.SolidLine))
             pen.setCosmetic(True)
             label = self._display_names.get(series.series_id, series.default_name)
             curve = self.plot_item.plot(
@@ -672,8 +814,9 @@ class WaveformCanvas(QWidget):
             visible_count += 1
 
         self._has_visible_curves = visible_count > 0
+        self._rebuild_legend()
         if not self._has_visible_curves:
-            self.empty_label.setText("至少选择一条曲线")
+            self.empty_label.setText("至少显示一条参考或响应曲线")
             self.empty_sub_label.setText("请在左侧曲线列表勾选至少一条 ref 或 fdk 曲线")
             self.stack.setCurrentIndex(0)
         else:
@@ -683,7 +826,7 @@ class WaveformCanvas(QWidget):
         self._update_export_buttons()
 
     def set_selected_curve(self, curve_id: str) -> None:
-        """Temporarily thicken selected fdk curve from 1.6px to 2.4px."""
+        """Temporarily emphasize selected fdk curve without mutating user style."""
 
         if self._selected_id == curve_id:
             return
@@ -692,17 +835,25 @@ class WaveformCanvas(QWidget):
             color_hex = self._color_map.get(series_id, self._theme.action_primary)
             style_name = self._line_style_map.get(series_id, "solid")
             pen = QPen(QColor(color_hex))
-            pen.setWidthF(2.4 if series_id == self._selected_id else 1.6)
-            pen.setStyle(QT_PEN_STYLE_MAP[style_name])
+            pen.setWidthF(self._effective_fdk_width(series_id))
+            pen.setStyle(QT_PEN_STYLE_MAP.get(style_name, Qt.PenStyle.SolidLine))
             pen.setCosmetic(True)
             item.setPen(pen)
 
     def reset_view(self) -> None:
         self.plot_item.autoRange()
 
+    def _export_legend_flags(self) -> tuple[bool, bool]:
+        if self._legend_mode == "hidden":
+            return False, False
+        if self._legend_mode == "collapsed_ref_only":
+            return True, True
+        return True, False
+
     def open_export_dialog(self) -> None:
         if not self._has_visible_curves or self._bundle is None:
             return
+        show_legend, collapse_legend = self._export_legend_flags()
         seed = PlotExportConfig(
             output_path=self._last_export_config.output_path,
             format=self._last_export_config.format,
@@ -712,7 +863,10 @@ class WaveformCanvas(QWidget):
             title=self._title or self._last_export_config.title,
             axis=self._axis_config,
             show_grid=self.grid_btn.isChecked(),
-            show_legend=self.legend_btn.isChecked(),
+            show_legend=show_legend,
+            default_line_width=DEFAULT_FDK_LINE_WIDTH,
+            ref_line_width=DEFAULT_REF_LINE_WIDTH,
+            collapse_legend_to_ref=collapse_legend,
         )
         dialog = ExportPlotDialog(seed, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
@@ -726,6 +880,7 @@ class WaveformCanvas(QWidget):
         if not self._last_export_config.output_path:
             self.open_export_dialog()
             return
+        show_legend, collapse_legend = self._export_legend_flags()
         cfg = PlotExportConfig(
             output_path=self._last_export_config.output_path,
             format=self._last_export_config.format,
@@ -735,7 +890,10 @@ class WaveformCanvas(QWidget):
             title=self._title or self._last_export_config.title,
             axis=self._axis_config,
             show_grid=self.grid_btn.isChecked(),
-            show_legend=self.legend_btn.isChecked(),
+            show_legend=show_legend,
+            default_line_width=DEFAULT_FDK_LINE_WIDTH,
+            ref_line_width=DEFAULT_REF_LINE_WIDTH,
+            collapse_legend_to_ref=collapse_legend,
         )
         self._last_export_config = cfg
         self.export_requested.emit(cfg)
@@ -744,16 +902,24 @@ class WaveformCanvas(QWidget):
         self._exporting = exporting
         self._update_export_buttons()
         if exporting and target_name:
-            self.quick_export_btn.setText("⏳ 导出中…")
             self.status_message.emit(f"正在导出：{target_name}")
-        else:
-            self.quick_export_btn.setText("快速导出")
 
     def current_axis_config(self) -> AxisConfig:
         return self._axis_config
 
     def apply_theme(self, theme: ThemePalette) -> None:
         self._theme = theme
+        self.zoom_btn.setIcon(render_svg_icon("zoom-box", theme=theme))
+        self.pan_btn.setIcon(render_svg_icon("pan-hand", theme=theme))
+        self.reset_btn.setIcon(render_svg_icon("reset-view", theme=theme))
+        self.crosshair_btn.setIcon(render_svg_icon("crosshair", theme=theme))
+        self.grid_btn.setIcon(render_svg_icon("grid", theme=theme))
+        self.global_style_btn.setIcon(render_svg_icon("curve-style", theme=theme))
+        self.settings_btn.setIcon(render_svg_icon("chart-settings", theme=theme))
+        self.quick_export_btn.setIcon(render_svg_icon("quick-export", theme=theme))
+        self.custom_export_btn.setIcon(render_svg_icon("export-plot", theme=theme))
+        self._refresh_legend_button()
+
         self.plot_widget.setBackground(theme.workspace)
         axis_pen = pg.mkPen(color=theme.border, width=1)
         text_pen = pg.mkPen(color=theme.text_secondary)

@@ -1,17 +1,17 @@
-"""Step-response metrics table with frozen first column and numeric sorting."""
+"""Step-response metrics table with frozen first column, visibility filter, and sorting."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from PySide6.QtCore import QModelIndex, QSortFilterProxyModel, Qt
+from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QSortFilterProxyModel, Qt
 from PySide6.QtGui import QFont, QKeyEvent, QResizeEvent, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
+    QLabel,
     QPushButton,
     QTableView,
     QVBoxLayout,
@@ -45,7 +45,42 @@ _COLUMN_SPECS: tuple[tuple[str, str, str], ...] = (
 
 
 class _NumericSortProxy(QSortFilterProxyModel):
-    """Sort numeric columns by raw float value while keeping None entries last."""
+    """Sort numeric columns by raw float value and filter hidden fdk rows."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._visibility_filter: dict[str, bool] | None = None
+
+    def set_visibility_filter(self, visibility_map: Mapping[str, bool] | None) -> None:
+        begin_fn = getattr(self, "beginFilterChange", None)
+        end_fn = getattr(self, "endFilterChange", None)
+        if callable(begin_fn) and callable(end_fn):
+            begin_fn()
+            self._visibility_filter = (
+                dict(visibility_map) if visibility_map is not None else None
+            )
+            end_fn()
+        else:
+            self._visibility_filter = (
+                dict(visibility_map) if visibility_map is not None else None
+            )
+            self.invalidateFilter()
+
+    def filterAcceptsRow(
+        self,
+        source_row: int,
+        source_parent: QModelIndex | QPersistentModelIndex,
+    ) -> bool:
+        if self._visibility_filter is None:
+            return True
+        source = self.sourceModel()
+        if source is None:
+            return True
+        index = source.index(source_row, 0, source_parent)
+        series_id = index.data(_SERIES_ID_ROLE)
+        if not isinstance(series_id, str):
+            return True
+        return bool(self._visibility_filter.get(series_id, True))
 
     def lessThan(self, source_left: QModelIndex, source_right: QModelIndex) -> bool:
         left_val = source_left.data(_SORT_ROLE)
@@ -69,6 +104,7 @@ class _FrozenColumnTableView(QTableView):
         self._frozen_view = QTableView(self)
         self._frozen_view.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._frozen_view.verticalHeader().hide()
+        self._frozen_view.verticalHeader().setDefaultSectionSize(24)
         self._frozen_view.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.Fixed
         )
@@ -120,9 +156,11 @@ class _FrozenColumnTableView(QTableView):
             self._frozen_view.setColumnHidden(col, True)
         if col_count > 0:
             self._frozen_view.setColumnHidden(0, False)
-            width = max(140, self.columnWidth(0))
+            width = max(130, self.columnWidth(0))
             self.setColumnWidth(0, width)
             self._frozen_view.setColumnWidth(0, width)
+        for row_idx in range(model.rowCount()):
+            self._frozen_view.setRowHeight(row_idx, self.rowHeight(row_idx))
         self._update_frozen_geometry()
 
     def _on_section_resized(self, logical_index: int, _old_size: int, new_size: int) -> None:
@@ -178,7 +216,7 @@ class _FrozenColumnTableView(QTableView):
 
 
 class MetricsTablePanel(QWidget):
-    """Center-bottom panel displaying frozen v1.0 step-response metrics."""
+    """Dock content panel displaying step-response metrics synced with curve visibility."""
 
     def __init__(
         self,
@@ -192,54 +230,54 @@ class MetricsTablePanel(QWidget):
         self._color_map: dict[str, str] = {}
         self._line_style_map: dict[str, LineStyleName] = {}
         self._metrics: list[StepMetricsResult] = []
-        self._numeric_font = QFont("Consolas", 10)
+        self._numeric_font = QFont("Consolas", 9)
         self._numeric_font.setStyleHint(QFont.StyleHint.Monospace)
 
         self._build_ui()
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 6, 6, 12)
-        layout.setSpacing(6)
-
-        group = QGroupBox("阶跃响应指标对比表", self)
-        group_layout = QVBoxLayout(group)
-        group_layout.setSpacing(6)
+        layout.setContentsMargins(6, 4, 6, 4)
+        layout.setSpacing(4)
 
         header_row = QHBoxLayout()
-        header_row.setSpacing(8)
-        header_row.addStretch(1)
+        header_row.setSpacing(6)
 
-        self.copy_btn = QPushButton("复制所选", group)
+        self.empty_notice = QLabel("未加载可比较的响应曲线", self)
+        self.empty_notice.setProperty("role", "secondary")
+        header_row.addWidget(self.empty_notice, 1)
+
+        self.copy_btn = QPushButton("复制所选", self)
         self.copy_btn.setEnabled(False)
+        self.copy_btn.setToolTip("复制所选指标单元格（Ctrl+C）")
         self.copy_btn.clicked.connect(self._copy_selected)
         header_row.addWidget(self.copy_btn)
 
-        self.reset_sort_btn = QPushButton("恢复原始顺序", group)
+        self.reset_sort_btn = QPushButton("恢复顺序", self)
         self.reset_sort_btn.setEnabled(False)
+        self.reset_sort_btn.setToolTip("恢复曲线原始加载顺序")
         self.reset_sort_btn.clicked.connect(self.reset_sort_order)
         header_row.addWidget(self.reset_sort_btn)
-        group_layout.addLayout(header_row)
+        layout.addLayout(header_row)
 
         self.source_model = QStandardItemModel(self)
         self.proxy_model = _NumericSortProxy(self)
         self.proxy_model.setSourceModel(self.source_model)
 
-        self.table = _FrozenColumnTableView(group)
+        self.table = _FrozenColumnTableView(self)
         self.table.setModel(self.proxy_model)
         self.table.setSortingEnabled(True)
         self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.table.verticalHeader().setDefaultSectionSize(30)
+        self.table.verticalHeader().setDefaultSectionSize(24)
         self.table.verticalHeader().setVisible(False)
         self.table.horizontalHeader().setStretchLastSection(True)
-        group_layout.addWidget(self.table, 1)
+        layout.addWidget(self.table, 1)
 
-        layout.addWidget(group)
         self._configure_headers()
-        self.setMinimumSize(560, 200)
+        self.setMinimumSize(300, 100)
 
     def _header_tooltips(self) -> list[str]:
         cfg = self._metrics_config
@@ -303,6 +341,18 @@ class MetricsTablePanel(QWidget):
             item.setToolTip(f"精确值：{value:.10g}")
         return item
 
+    def _refresh_empty_state(self) -> None:
+        total = self.source_model.rowCount()
+        visible = self.proxy_model.rowCount()
+        if total == 0:
+            self.empty_notice.setText("未加载可比较的响应曲线")
+        elif visible == 0:
+            self.empty_notice.setText("当前没有可比较的可见响应曲线")
+        else:
+            self.empty_notice.setText(f"可见响应曲线：{visible} / {total}")
+        self.copy_btn.setEnabled(visible > 0)
+        self.reset_sort_btn.setEnabled(visible > 0)
+
     def set_metrics(
         self,
         metrics: Sequence[StepMetricsResult],
@@ -311,6 +361,7 @@ class MetricsTablePanel(QWidget):
         display_names: Mapping[str, str],
         color_map: Mapping[str, str],
         line_style_map: Mapping[str, LineStyleName],
+        visibility_map: Mapping[str, bool] | None = None,
     ) -> None:
         self._metrics = list(metrics)
         self._metrics_config = metrics_config
@@ -358,12 +409,19 @@ class MetricsTablePanel(QWidget):
             ]
             self.source_model.appendRow(row)
 
-        has_rows = bool(self._metrics)
-        self.copy_btn.setEnabled(has_rows)
-        self.reset_sort_btn.setEnabled(has_rows)
+        if visibility_map is not None:
+            self.proxy_model.set_visibility_filter(visibility_map)
         self.table.resizeColumnsToContents()
-        self.table.setColumnWidth(0, max(150, self.table.columnWidth(0)))
+        self.table.setColumnWidth(0, max(140, self.table.columnWidth(0)))
         self.table.refresh_frozen()
+        self._refresh_empty_state()
+
+    def set_visibility_filter(self, visibility_map: Mapping[str, bool] | None) -> None:
+        """Filter metrics rows to visible fdk series and refresh frozen column geometry."""
+
+        self.proxy_model.set_visibility_filter(visibility_map)
+        self.table.refresh_frozen()
+        self._refresh_empty_state()
 
     def update_display_name(self, series_id: str, new_name: str) -> None:
         for row_idx in range(self.source_model.rowCount()):
@@ -372,6 +430,27 @@ class MetricsTablePanel(QWidget):
                 item.setText(new_name)
                 item.setData(new_name, _SORT_ROLE)
                 break
+
+    def update_styles(
+        self,
+        color_map: Mapping[str, str],
+        line_style_map: Mapping[str, LineStyleName],
+    ) -> None:
+        self._color_map = dict(color_map)
+        self._line_style_map = dict(line_style_map)
+        self._refresh_swatches()
+
+    def _refresh_swatches(self) -> None:
+        for row_idx in range(self.source_model.rowCount()):
+            item = self.source_model.item(row_idx, 0)
+            if item is None:
+                continue
+            sid = item.data(_SERIES_ID_ROLE)
+            if isinstance(sid, str):
+                color_hex = self._color_map.get(sid, self._theme.action_primary)
+                style_name = self._line_style_map.get(sid, "solid")
+                item.setIcon(create_curve_swatch_icon(color_hex, style_name, is_ref=False))
+        self.table.refresh_frozen()
 
     def update_axis_units(self, axis_config: AxisConfig) -> None:
         self._axis_config = axis_config
@@ -389,17 +468,11 @@ class MetricsTablePanel(QWidget):
         self,
         theme: ThemePalette,
         color_map: Mapping[str, str] | None = None,
+        line_style_map: Mapping[str, LineStyleName] | None = None,
     ) -> None:
         self._theme = theme
         if color_map is not None:
             self._color_map = dict(color_map)
-        for row_idx in range(self.source_model.rowCount()):
-            item = self.source_model.item(row_idx, 0)
-            if item is None:
-                continue
-            sid = item.data(_SERIES_ID_ROLE)
-            if isinstance(sid, str):
-                color_hex = self._color_map.get(sid, theme.action_primary)
-                style_name = self._line_style_map.get(sid, "solid")
-                item.setIcon(create_curve_swatch_icon(color_hex, style_name, is_ref=False))
-        self.table.refresh_frozen()
+        if line_style_map is not None:
+            self._line_style_map = dict(line_style_map)
+        self._refresh_swatches()

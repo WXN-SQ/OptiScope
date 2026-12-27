@@ -1,4 +1,4 @@
-"""Theme tokens, 12-channel palette, QSS, formatting, and error UI mapping."""
+"""Theme tokens, 12-channel palette, compact v0.2 QSS, formatting, and 28-error UI map."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import math
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -15,10 +16,22 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap, QPolygonF
 from core.errors import ErrorCode
 
 ThemeName = Literal["optiscope_light_blue", "optiscope_dark_blue"]
-LineStyleName = Literal["solid", "dash", "dash_dot"]
+LineStyleName = Literal["solid", "dash", "dot", "dash_dot"]
 
 LIGHT_THEME_NAME: ThemeName = "optiscope_light_blue"
 DARK_THEME_NAME: ThemeName = "optiscope_dark_blue"
+
+DEFAULT_FDK_LINE_WIDTH: float = 2.4
+SELECTED_FDK_LINE_WIDTH: float = 3.2
+DEFAULT_REF_LINE_WIDTH: float = 2.6
+
+VALID_LINE_STYLES: tuple[LineStyleName, ...] = ("solid", "dash", "dot", "dash_dot")
+LINE_STYLE_LABELS: dict[LineStyleName, str] = {
+    "solid": "实线",
+    "dash": "虚线",
+    "dot": "点线",
+    "dash_dot": "点划线",
+}
 
 
 @dataclass(frozen=True)
@@ -146,6 +159,7 @@ CURVE_LINE_STYLES: tuple[LineStyleName, ...] = (
 QT_PEN_STYLE_MAP: dict[LineStyleName, Qt.PenStyle] = {
     "solid": Qt.PenStyle.SolidLine,
     "dash": Qt.PenStyle.DashLine,
+    "dot": Qt.PenStyle.DotLine,
     "dash_dot": Qt.PenStyle.DashDotLine,
 }
 
@@ -162,8 +176,8 @@ ERROR_UI_MAP: dict[str, ErrorUIMapping] = {
     ErrorCode.ERR_FILE_NOT_FOUND.value: ErrorUIMapping(
         code=ErrorCode.ERR_FILE_NOT_FOUND.value,
         short_text="文件不存在或不可读",
-        target_area="文件行 + 状态日志",
-        recovery_action="重新选择文件；检查路径/权限后重导入",
+        target_area="文件行 + 日志",
+        recovery_action="重新选择；检查路径/权限后重导入",
     ),
     ErrorCode.ERR_FILE_EMPTY.value: ErrorUIMapping(
         code=ErrorCode.ERR_FILE_EMPTY.value,
@@ -175,61 +189,61 @@ ERROR_UI_MAP: dict[str, ErrorUIMapping] = {
         code=ErrorCode.ERR_INVALID_NUMERIC.value,
         short_text="检测到非有限数值",
         target_area="文件行 + 配置字段",
-        recovery_action="检查内容；若首行为头信息则开启忽略首行",
+        recovery_action="检查内容；必要时开启忽略首行",
     ),
     ErrorCode.ERR_ODD_SAMPLE_COUNT.value: ErrorUIMapping(
         code=ErrorCode.ERR_ODD_SAMPLE_COUNT.value,
         short_text="有效行数必须为偶数",
         target_area="X 字段 + 文件行",
-        recovery_action="修正文件或设置有效的偶数 X 后重导入",
+        recovery_action="修正文件或设置有效偶数 X",
     ),
     ErrorCode.ERR_SAMPLE_COUNT_MISMATCH.value: ErrorUIMapping(
         code=ErrorCode.ERR_SAMPLE_COUNT_MISMATCH.value,
         short_text="X 必须为正偶数且不超过有效行数",
-        target_area="X 字段行内错误",
+        target_area="X 字段行内",
         recovery_action="改为自动或输入合法 X",
     ),
     ErrorCode.ERR_INVALID_CHANNEL_ORDER.value: ErrorUIMapping(
         code=ErrorCode.ERR_INVALID_CHANNEL_ORDER.value,
         short_text="通道顺序无效",
         target_area="通道顺序控件",
-        recovery_action="选择 ref → fdk 或 fdk → ref",
+        recovery_action="选 ref → fdk 或 fdk → ref",
     ),
     ErrorCode.ERR_UNSUPPORTED_FORMAT.value: ErrorUIMapping(
         code=ErrorCode.ERR_UNSUPPORTED_FORMAT.value,
         short_text="不支持此文件格式",
         target_area="拖放区 + 文件行",
-        recovery_action="改选已注册的 .dat/.txt 或有效解析器",
+        recovery_action="改选 .dat/.txt 或已注册解析器",
     ),
     ErrorCode.ERR_INSUFFICIENT_SAMPLES.value: ErrorUIMapping(
         code=ErrorCode.ERR_INSUFFICIENT_SAMPLES.value,
-        short_text="每个通道至少需要 2 个点",
-        target_area="文件行 + 指标/波形空态",
-        recovery_action="提供更多有效样本后重导入",
+        short_text="每通道至少需要 2 个点",
+        target_area="文件行 + 波形/指标空态",
+        recovery_action="提供更多样本后重导入",
     ),
     ErrorCode.ERR_NO_VISIBLE_CURVES.value: ErrorUIMapping(
         code=ErrorCode.ERR_NO_VISIBLE_CURVES.value,
         short_text="请至少显示一条曲线",
         target_area="曲线列表 + 导出区",
-        recovery_action="勾选 ref 或 fdk 后重试导出",
+        recovery_action="勾选 ref 或 fdk 后重试",
     ),
     ErrorCode.ERR_EXPORT_FAILED.value: ErrorUIMapping(
         code=ErrorCode.ERR_EXPORT_FAILED.value,
         short_text="导出失败",
-        target_area="导出对话框 + 状态日志",
-        recovery_action="校验 PNG/SVG、路径与写权限；保留设置后重试",
+        target_area="导出对话框 + 日志",
+        recovery_action="校验格式、线宽、路径和权限；保留设置重试",
     ),
     ErrorCode.ERR_BRIDGE_DISABLED.value: ErrorUIMapping(
         code=ErrorCode.ERR_BRIDGE_DISABLED.value,
         short_text="Bridge 功能未启用",
-        target_area="状态栏（面板隐藏）",
-        recovery_action="修改外部配置并重启/重新加载；UI 不代改配置",
+        target_area="DSS 页 + Bridge 胶囊",
+        recovery_action="查看生效配置路径；外部启用后重启/重载",
     ),
     ErrorCode.ERR_BRIDGE_NOT_CONNECTED.value: ErrorUIMapping(
         code=ErrorCode.ERR_BRIDGE_NOT_CONNECTED.value,
         short_text="尚未连接目标",
-        target_area="DSS 标题/动作区",
-        recovery_action="先连接，再执行读写",
+        target_area="DSS 动作区",
+        recovery_action="先连接再读写",
     ),
     ErrorCode.ERR_BRIDGE_CONNECT_FAILED.value: ErrorUIMapping(
         code=ErrorCode.ERR_BRIDGE_CONNECT_FAILED.value,
@@ -241,49 +255,91 @@ ERROR_UI_MAP: dict[str, ErrorUIMapping] = {
         code=ErrorCode.ERR_BRIDGE_TIMEOUT.value,
         short_text="请求超时",
         target_area="当前 DSS 操作行 + 日志",
-        recovery_action="检查连接状态后重试；必要时重新连接",
+        recovery_action="检查连接后重试，必要时重连",
     ),
     ErrorCode.ERR_BRIDGE_PROCESS_EXITED.value: ErrorUIMapping(
         code=ErrorCode.ERR_BRIDGE_PROCESS_EXITED.value,
         short_text="DSS 进程已退出",
-        target_area="DSS 面板全局错误条",
-        recovery_action="禁用读写，重新连接以重启进程",
+        target_area="DSS 全局错误条 + 胶囊",
+        recovery_action="禁用读写并重新连接",
     ),
     ErrorCode.ERR_BRIDGE_PROTOCOL_ERROR.value: ErrorUIMapping(
         code=ErrorCode.ERR_BRIDGE_PROTOCOL_ERROR.value,
         short_text="Bridge 响应协议异常",
-        target_area="DSS 面板全局错误条 + 日志",
-        recovery_action="断开并重连；复制详情供诊断",
+        target_area="DSS 全局错误条 + 日志",
+        recovery_action="断开重连；复制详情诊断",
     ),
     ErrorCode.ERR_SYMBOL_NOT_FOUND.value: ErrorUIMapping(
         code=ErrorCode.ERR_SYMBOL_NOT_FOUND.value,
         short_text="未找到目标符号",
         target_area="对应符号行",
-        recovery_action="刷新可写符号/核对目标程序后重试",
+        recovery_action="刷新符号/核对目标程序后重试",
     ),
     ErrorCode.ERR_TYPE_MISMATCH.value: ErrorUIMapping(
         code=ErrorCode.ERR_TYPE_MISMATCH.value,
         short_text="写入值类型不匹配",
-        target_area="新值字段行内错误",
-        recovery_action="输入符合 int/float 的有限数值",
+        target_area="新值字段行内",
+        recovery_action="输入匹配 int/float 的有限数值",
     ),
     ErrorCode.ERR_VALUE_OUT_OF_RANGE.value: ErrorUIMapping(
         code=ErrorCode.ERR_VALUE_OUT_OF_RANGE.value,
         short_text="写入值超出安全范围",
-        target_area="新值字段 + 上下限提示",
-        recovery_action="改为 [min_value, max_value] 内的值",
+        target_area="新值字段 + 范围提示",
+        recovery_action="改为上下限内的值",
     ),
     ErrorCode.ERR_SYMBOL_READ_ONLY.value: ErrorUIMapping(
         code=ErrorCode.ERR_SYMBOL_READ_ONLY.value,
         short_text="该符号不可写",
         target_area="对应符号行",
-        recovery_action="取消写入；刷新白名单，不提供绕过",
+        recovery_action="取消写入；核对白名单，不提供绕过",
     ),
     ErrorCode.ERR_WRITE_CONFIRMATION_REQUIRED.value: ErrorUIMapping(
         code=ErrorCode.ERR_WRITE_CONFIRMATION_REQUIRED.value,
         short_text="写入需要明确确认",
-        target_area="写入确认区/MCP 状态日志",
-        recovery_action="返回确认流程；显式确认后重新发起，不自动重试",
+        target_area="写入确认区 / MCP 日志",
+        recovery_action="返回确认流程；显式确认后重新发起",
+    ),
+    ErrorCode.ERR_UPDATE_INVALID_URL.value: ErrorUIMapping(
+        code=ErrorCode.ERR_UPDATE_INVALID_URL.value,
+        short_text="更新地址无效",
+        target_area="更新设置摘要 + 更新对话框",
+        recovery_action="检查受支持的 HTTPS/本机 Mock URL；复制详情",
+    ),
+    ErrorCode.ERR_UPDATE_CHECK_FAILED.value: ErrorUIMapping(
+        code=ErrorCode.ERR_UPDATE_CHECK_FAILED.value,
+        short_text="检查更新失败",
+        target_area="更新对话框 + 状态栏 + 日志",
+        recovery_action="检查网络后重试；不阻塞启动",
+    ),
+    ErrorCode.ERR_UPDATE_MANIFEST_INVALID.value: ErrorUIMapping(
+        code=ErrorCode.ERR_UPDATE_MANIFEST_INVALID.value,
+        short_text="更新清单无效",
+        target_area="更新对话框 + 日志",
+        recovery_action="稍后重试；复制清单诊断，不开始下载",
+    ),
+    ErrorCode.ERR_UPDATE_DOWNLOAD_FAILED.value: ErrorUIMapping(
+        code=ErrorCode.ERR_UPDATE_DOWNLOAD_FAILED.value,
+        short_text="安装包下载失败",
+        target_area="下载进度对话框 + 日志",
+        recovery_action="检查网络/磁盘后重新下载",
+    ),
+    ErrorCode.ERR_UPDATE_HASH_MISMATCH.value: ErrorUIMapping(
+        code=ErrorCode.ERR_UPDATE_HASH_MISMATCH.value,
+        short_text="SHA-256 校验失败，安装已中止",
+        target_area="校验结果对话框 + 日志",
+        recovery_action="重新下载；复制详情；绝不启动安装器",
+    ),
+    ErrorCode.ERR_UPDATE_CANCELLED.value: ErrorUIMapping(
+        code=ErrorCode.ERR_UPDATE_CANCELLED.value,
+        short_text="下载已取消",
+        target_area="下载对话框 + 状态栏",
+        recovery_action="关闭或重新下载；不当作崩溃",
+    ),
+    ErrorCode.ERR_UPDATE_LAUNCH_FAILED.value: ErrorUIMapping(
+        code=ErrorCode.ERR_UPDATE_LAUNCH_FAILED.value,
+        short_text="无法启动安装器",
+        target_area="更新对话框 + 日志",
+        recovery_action="重试启动；打开所在位置；复制详情",
     ),
 }
 
@@ -315,6 +371,22 @@ def get_error_ui_mapping(code: str) -> ErrorUIMapping:
         target_area="状态日志",
         recovery_action="查看状态日志详情并重试",
     )
+
+
+def format_local_timestamp(moment: datetime | None = None) -> tuple[str, str]:
+    """Return local timezone (HH:MM:SS, 'YYYY-MM-DD HH:MM:SS +HH:MM') pair."""
+
+    local_dt = (
+        moment.astimezone() if moment is not None else datetime.now().astimezone()
+    )
+    short_text = local_dt.strftime("%H:%M:%S")
+    offset_raw = local_dt.strftime("%z")
+    if len(offset_raw) == 5:
+        offset_fmt = f"{offset_raw[:3]}:{offset_raw[3:]}"
+    else:
+        offset_fmt = offset_raw or "+00:00"
+    full_iso = f"{local_dt.strftime('%Y-%m-%d %H:%M:%S')} {offset_fmt}"
+    return short_text, full_iso
 
 
 def format_metric_value(
@@ -363,6 +435,7 @@ def create_curve_swatch_icon(
     line_style: LineStyleName,
     *,
     is_ref: bool = False,
+    line_width: float | None = None,
 ) -> QIcon:
     """Draw a redundant color + line-style (+ REF diamond) icon for lists/tables."""
 
@@ -372,8 +445,13 @@ def create_curve_swatch_icon(
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     color = QColor(color_hex)
     pen = QPen(color)
-    pen.setWidthF(2.0 if is_ref else 1.8)
-    pen.setStyle(Qt.PenStyle.DashLine if is_ref else QT_PEN_STYLE_MAP[line_style])
+    width = (
+        max(1.2, min(3.4, float(line_width)))
+        if line_width is not None
+        else (2.2 if is_ref else 2.0)
+    )
+    pen.setWidthF(width)
+    pen.setStyle(QT_PEN_STYLE_MAP.get(line_style, Qt.PenStyle.SolidLine))
     painter.setPen(pen)
     painter.drawLine(2, 7, 26, 7)
 
@@ -427,7 +505,7 @@ def load_app_icon(
     config: Mapping[str, Any] | None = None,
     base_dir: Path | None = None,
 ) -> QIcon:
-    """Load the multi-size ICO icon, falling back to the master PNG if needed."""
+    """Load the multi-size ICO icon, falling back to the runtime PNG if needed."""
 
     ico_path, png_path = resolve_icon_paths(config=config, base_dir=base_dir)
     if ico_path.exists():
@@ -442,29 +520,41 @@ def load_app_icon(
 
 
 def build_stylesheet(theme: ThemePalette) -> str:
-    """Generate the application QSS from frozen and selected design tokens."""
+    """Generate compact v0.2 application QSS from frozen design tokens."""
 
     return f"""
 QWidget {{
     color: {theme.text_primary};
     background-color: {theme.workspace};
     font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
-    font-size: 13px;
+    font-size: 12px;
 }}
 
 QMainWindow {{
     background-color: {theme.panel};
 }}
 
+QMainWindow::separator {{
+    background-color: {theme.border};
+    width: 3px;
+    height: 3px;
+}}
+
+QMainWindow::separator:hover {{
+    background-color: {theme.splitter_hover};
+}}
+
 QMenuBar {{
     background-color: {theme.panel};
     color: {theme.text_primary};
     border-bottom: 1px solid {theme.border};
-    padding: 2px 6px;
+    min-height: 24px;
+    max-height: 24px;
+    padding: 0 4px;
 }}
 
 QMenuBar::item {{
-    padding: 4px 10px;
+    padding: 2px 8px;
     border-radius: 4px;
 }}
 
@@ -481,7 +571,7 @@ QMenu {{
 }}
 
 QMenu::item {{
-    padding: 6px 16px;
+    padding: 4px 14px;
     border-radius: 4px;
 }}
 
@@ -493,22 +583,25 @@ QMenu::item:selected {{
 QToolBar {{
     background-color: {theme.panel};
     border-bottom: 1px solid {theme.border};
-    spacing: 8px;
-    padding: 4px 12px;
-    min-height: 40px;
+    spacing: 2px;
+    padding: 2px 6px;
+    min-height: 30px;
+    max-height: 30px;
 }}
 
 QToolButton {{
-    background-color: {theme.workspace};
+    background-color: transparent;
     color: {theme.text_primary};
-    border: 1px solid {theme.button_border};
-    border-radius: 6px;
-    padding: 4px 10px;
-    min-height: 28px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 2px 6px;
+    min-width: 24px;
+    min-height: 24px;
 }}
 
 QToolButton:hover {{
-    border-color: {theme.action_primary};
+    background-color: {theme.selection};
+    border-color: {theme.border};
 }}
 
 QToolButton:checked {{
@@ -518,36 +611,119 @@ QToolButton:checked {{
     font-weight: 600;
 }}
 
+QToolButton:focus {{
+    border: 2px solid {theme.action_primary};
+}}
+
 QToolButton:disabled {{
     color: {theme.disabled_text};
+    background-color: transparent;
+    border-color: transparent;
+}}
+
+QFrame[role="navRail"] {{
     background-color: {theme.panel};
+    border-right: 1px solid {theme.border};
+}}
+
+QToolButton[role="navButton"] {{
+    background-color: transparent;
+    color: {theme.text_primary};
+    border: none;
+    border-left: 3px solid transparent;
+    border-radius: 0px;
+    padding: 4px;
+    min-height: 34px;
+    text-align: left;
+}}
+
+QToolButton[role="navButton"]:hover {{
+    background-color: {theme.selection};
+}}
+
+QToolButton[role="navButton"]:checked {{
+    background-color: {theme.selection};
+    color: {theme.title_strong};
+    border-left: 3px solid {theme.action_primary};
+    font-weight: 600;
+}}
+
+QToolButton[role="dockAction"] {{
+    min-width: 22px;
+    max-width: 22px;
+    min-height: 22px;
+    max-height: 22px;
+    padding: 0px;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    background-color: transparent;
+}}
+
+QToolButton[role="dockAction"]:hover {{
+    background-color: {theme.selection};
     border-color: {theme.border};
 }}
 
-QGroupBox {{
-    background-color: {theme.panel};
+QToolButton[role="statusPill"] {{
+    min-height: 22px;
+    max-height: 24px;
+    padding: 0 8px;
+    border-radius: 11px;
     border: 1px solid {theme.border};
-    border-radius: 8px;
-    margin-top: 14px;
-    padding: 14px 12px 12px 12px;
-    font-weight: 600;
+    background-color: {theme.workspace};
     color: {theme.title_strong};
+    font-size: 11px;
+    font-weight: 600;
 }}
 
-QGroupBox::title {{
-    subcontrol-origin: margin;
-    subcontrol-position: top left;
-    left: 10px;
-    padding: 0 6px;
+QToolButton[role="statusPill"]:hover {{
+    background-color: {theme.selection};
+    border-color: {theme.action_primary};
+}}
+
+QDockWidget {{
+    border: 1px solid {theme.border};
+    background-color: {theme.workspace};
+}}
+
+QDockWidget::title {{
+    padding: 0px;
+}}
+
+QWidget[role="dockTitleBar"] {{
+    min-height: 26px;
+    max-height: 26px;
+    background-color: {theme.panel};
+    border-bottom: 1px solid {theme.border};
+}}
+
+QTabBar::tab {{
+    background-color: {theme.panel};
+    color: {theme.text_secondary};
+    border: 1px solid {theme.border};
+    padding: 3px 10px;
+    min-height: 20px;
+    font-size: 12px;
+}}
+
+QTabBar::tab:selected {{
+    background-color: {theme.workspace};
     color: {theme.title_strong};
-    font-size: 14px;
+    border-bottom: 2px solid {theme.action_primary};
     font-weight: 600;
 }}
 
 QFrame[panelCard="true"] {{
     background-color: {theme.panel};
     border: 1px solid {theme.border};
-    border-radius: 8px;
+    border-radius: 6px;
+}}
+
+QFrame[role="statusBar"] {{
+    background-color: {theme.panel};
+    border-top: 1px solid {theme.border};
+    min-height: 28px;
+    max-height: 28px;
 }}
 
 QFrame[workspaceBox="true"] {{
@@ -559,7 +735,7 @@ QFrame[workspaceBox="true"] {{
 QFrame[dropZone="true"] {{
     background-color: {theme.workspace};
     border: 1px dashed {theme.action_primary};
-    border-radius: 8px;
+    border-radius: 6px;
 }}
 
 QFrame[dropZone="true"][dragActive="true"] {{
@@ -567,9 +743,29 @@ QFrame[dropZone="true"][dragActive="true"] {{
     border: 2px solid {theme.action_primary};
 }}
 
+QFrame[role="divider"] {{
+    background-color: {theme.border};
+    min-height: 1px;
+    max-height: 1px;
+}}
+
+QLabel[role="pageTitle"] {{
+    color: {theme.title_strong};
+    font-size: 16px;
+    font-weight: 600;
+    background: transparent;
+}}
+
+QLabel[role="sectionTitle"] {{
+    color: {theme.title_strong};
+    font-size: 12px;
+    font-weight: 600;
+    background: transparent;
+}}
+
 QLabel[role="panelTitle"] {{
     color: {theme.title_strong};
-    font-size: 15px;
+    font-size: 12px;
     font-weight: 600;
     background: transparent;
 }}
@@ -585,7 +781,7 @@ QLabel[role="warningBanner"] {{
     background-color: {theme.warning_bg};
     border: 1px solid {theme.warning};
     border-radius: 6px;
-    padding: 6px 8px;
+    padding: 4px 8px;
     font-size: 12px;
 }}
 
@@ -594,7 +790,16 @@ QLabel[role="dangerBanner"] {{
     background-color: {theme.danger_bg};
     border: 1px solid {theme.danger};
     border-radius: 6px;
-    padding: 6px 8px;
+    padding: 4px 8px;
+    font-size: 12px;
+}}
+
+QLabel[role="successBanner"] {{
+    color: {theme.success};
+    background-color: {theme.panel};
+    border: 1px solid {theme.success};
+    border-radius: 6px;
+    padding: 4px 8px;
     font-size: 12px;
 }}
 
@@ -609,22 +814,24 @@ QLabel[role="badge"] {{
     background-color: {theme.selection};
     border: 1px solid {theme.action_primary};
     border-radius: 4px;
-    padding: 2px 6px;
+    padding: 1px 6px;
     font-size: 11px;
     font-weight: 600;
 }}
 
 QPushButton {{
-    min-height: 32px;
-    padding: 0 12px;
+    min-height: 24px;
+    max-height: 26px;
+    padding: 0 8px;
     border: 1px solid {theme.button_border};
-    border-radius: 6px;
+    border-radius: 4px;
     background-color: {theme.workspace};
     color: {theme.text_primary};
 }}
 
 QPushButton:hover {{
     border-color: {theme.action_primary};
+    background-color: {theme.selection};
 }}
 
 QPushButton:focus {{
@@ -632,7 +839,8 @@ QPushButton:focus {{
 }}
 
 QPushButton[primary="true"] {{
-    min-height: 34px;
+    min-height: 24px;
+    max-height: 26px;
     color: #FFFFFF;
     background-color: {theme.action_primary};
     border-color: {theme.action_primary};
@@ -658,15 +866,17 @@ QPushButton:disabled {{
 }}
 
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
-    min-height: 30px;
-    padding: 2px 8px;
+    min-height: 24px;
+    max-height: 26px;
+    padding: 0 6px;
     border: 1px solid {theme.button_border};
-    border-radius: 6px;
+    border-radius: 4px;
     background-color: {theme.workspace};
     color: {theme.text_primary};
 }}
 
-QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus,
+QAbstractItemView:focus {{
     border: 2px solid {theme.action_primary};
 }}
 
@@ -681,7 +891,7 @@ QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabl
 }}
 
 QCheckBox {{
-    spacing: 6px;
+    spacing: 5px;
     background: transparent;
 }}
 
@@ -701,6 +911,10 @@ QAbstractItemView {{
     font-size: 12px;
 }}
 
+QAbstractItemView::item {{
+    min-height: 24px;
+}}
+
 QAbstractItemView::item:selected {{
     background-color: {theme.selection};
     color: {theme.title_strong};
@@ -712,27 +926,33 @@ QHeaderView::section {{
     border: none;
     border-right: 1px solid {theme.border};
     border-bottom: 1px solid {theme.border};
-    padding: 5px 8px;
+    min-height: 24px;
+    max-height: 24px;
+    padding: 0 6px;
     font-size: 12px;
     font-weight: 600;
 }}
 
-QSplitter::handle {{
-    background-color: {theme.border};
+QPlainTextEdit, QTextEdit {{
+    background-color: {theme.workspace};
+    color: {theme.text_primary};
+    border: 1px solid {theme.border};
+    border-radius: 4px;
+    font-size: 12px;
 }}
 
-QSplitter::handle:horizontal {{
-    width: 5px;
-    margin: 0 1px;
+QProgressBar {{
+    border: 1px solid {theme.border};
+    border-radius: 4px;
+    background-color: {theme.panel};
+    text-align: center;
+    min-height: 18px;
+    max-height: 20px;
 }}
 
-QSplitter::handle:vertical {{
-    height: 5px;
-    margin: 1px 0;
-}}
-
-QSplitter::handle:hover {{
-    background-color: {theme.splitter_hover};
+QProgressBar::chunk {{
+    background-color: {theme.action_primary};
+    border-radius: 3px;
 }}
 
 QScrollArea {{
