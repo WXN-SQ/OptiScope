@@ -8,6 +8,16 @@ from typing import Any
 
 import yaml
 
+_UPDATER_DEFAULTS: dict[str, Any] = {
+    "enabled": True,
+    "check_on_startup": True,
+    "manifest_url": (
+        "https://github.com/WXN-SQ/OptiScope/releases/latest/download/latest.json"
+    ),
+    "timeout_ms": 8000,
+    "allow_insecure_http_localhost": True,
+}
+
 
 def load_app_config(config_path: str | Path | None = None) -> dict[str, Any]:
     """Load the frozen YAML configuration without mutating it."""
@@ -32,4 +42,9 @@ def load_app_config(config_path: str | Path | None = None) -> dict[str, Any]:
     for section in ("features", "step_analysis_defaults", "dss", "ui"):
         if not isinstance(config.get(section), dict):
             raise TypeError(f"missing or invalid configuration section: {section}")
+    updater = config.setdefault("updater", {})
+    if not isinstance(updater, dict):
+        raise TypeError("invalid configuration section: updater")
+    for key, value in _UPDATER_DEFAULTS.items():
+        updater.setdefault(key, value)
     return config

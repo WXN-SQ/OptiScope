@@ -2,25 +2,58 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
+from numbers import Real
 from pathlib import Path
-
-import matplotlib
-
-matplotlib.use("Agg", force=True)
-from matplotlib import pyplot as plt
 
 from core.errors import ErrorCode, OptiScopeError
 from core.models import PlotExportConfig, PlotExportResult, StepAnalysisBundle
 
-matplotlib.rcParams["font.sans-serif"] = [
-    "Microsoft YaHei",
-    "SimHei",
-    "Noto Sans CJK SC",
-    "Arial Unicode MS",
-    "DejaVu Sans",
-]
-matplotlib.rcParams["axes.unicode_minus"] = False
+_LINE_STYLES = {
+    "solid": "-",
+    "dash": "--",
+    "dot": ":",
+    "dash_dot": "-.",
+}
+
+
+def _validate_styles(line_style_map: Mapping[str, str] | None) -> None:
+    if line_style_map is None:
+        return
+    for curve_id, style in line_style_map.items():
+        if style not in _LINE_STYLES:
+            raise OptiScopeError(
+                ErrorCode.ERR_EXPORT_FAILED,
+                f"Invalid line style for {curve_id}: {style!r}",
+                {"curve_id": curve_id, "line_style": style},
+            )
+
+
+def _validate_width(curve_id: str, width: object) -> float:
+    valid_width = (
+        float(width)
+        if isinstance(width, Real) and not isinstance(width, bool)
+        else None
+    )
+    if valid_width is None or not math.isfinite(valid_width) or valid_width <= 0.0:
+        raise OptiScopeError(
+            ErrorCode.ERR_EXPORT_FAILED,
+            f"Line width for {curve_id} must be a finite positive number",
+            {"curve_id": curve_id, "line_width": width},
+        )
+    return valid_width
+
+
+def _validate_widths(
+    export_config: PlotExportConfig,
+    line_width_map: Mapping[str, float] | None,
+) -> None:
+    _validate_width("default", export_config.default_line_width)
+    _validate_width("ref", export_config.ref_line_width)
+    if line_width_map is not None:
+        for curve_id, width in line_width_map.items():
+            _validate_width(curve_id, width)
 
 
 def export_plot(
@@ -30,6 +63,8 @@ def export_plot(
     ref_visibility_map: Mapping[str, bool] | None = None,
     display_names: Mapping[str, str] | None = None,
     color_map: Mapping[str, str] | None = None,
+    line_style_map: Mapping[str, str] | None = None,
+    line_width_map: Mapping[str, float] | None = None,
 ) -> PlotExportResult:
     """Export visible feedback and merged reference curves to PNG or SVG."""
 
@@ -65,25 +100,49 @@ def export_plot(
                 "height_in": export_config.height_in,
             },
         )
+    _validate_styles(line_style_map)
+    _validate_widths(export_config, line_width_map)
 
     output_path = Path(export_config.output_path)
     figure = None
     try:
+        import matplotlib
+
+        matplotlib.use("Agg", force=True)
+        from matplotlib import pyplot as plt
+
+        matplotlib.rcParams["font.sans-serif"] = [
+            "Microsoft YaHei",
+            "SimHei",
+            "Noto Sans CJK SC",
+            "Arial Unicode MS",
+            "DejaVu Sans",
+        ]
+        matplotlib.rcParams["axes.unicode_minus"] = False
+
         output_path.parent.mkdir(parents=True, exist_ok=True)
         figure, axis = plt.subplots(
             figsize=(export_config.width_in, export_config.height_in),
             dpi=export_config.dpi,
         )
+        ref_handles = []
         for group in visible_refs:
             color = color_map.get(group.ref_group_id) if color_map else None
-            axis.plot(
+            style = line_style_map.get(group.ref_group_id) if line_style_map else None
+            width = line_width_map.get(group.ref_group_id) if line_width_map else None
+            handles = axis.plot(
                 group.x_axis,
                 group.values,
-                linestyle="--",
-                linewidth=1.4,
+                linestyle=_LINE_STYLES[style] if style is not None else "--",
+                linewidth=(
+                    _validate_width(group.ref_group_id, width)
+                    if width is not None
+                    else export_config.ref_line_width
+                ),
                 color=color,
                 label=group.label,
             )
+            ref_handles.extend(handles)
         analyzed_names = {metric.series_id: metric.display_name for metric in bundle.metrics}
         for series in visible_series:
             name = analyzed_names.get(series.series_id, series.default_name)
@@ -96,10 +155,17 @@ def export_plot(
                     ),
                 )
             color = color_map.get(series.series_id) if color_map else None
+            style = line_style_map.get(series.series_id) if line_style_map else None
+            width = line_width_map.get(series.series_id) if line_width_map else None
             axis.plot(
                 series.x_axis,
                 series.fdk,
-                linewidth=1.2,
+                linestyle=_LINE_STYLES[style] if style is not None else "-",
+                linewidth=(
+                    _validate_width(series.series_id, width)
+                    if width is not None
+                    else export_config.default_line_width
+                ),
                 color=color,
                 label=name,
             )
@@ -115,7 +181,13 @@ def export_plot(
         if export_config.title:
             axis.set_title(export_config.title)
         axis.grid(export_config.show_grid, alpha=0.3)
-        if export_config.show_legend:
+        if (
+            export_config.show_legend
+            and export_config.collapse_legend_to_ref
+            and ref_handles
+        ):
+            axis.legend(handles=ref_handles)
+        elif export_config.show_legend and not export_config.collapse_legend_to_ref:
             axis.legend()
         figure.tight_layout()
         figure.savefig(output_path, format=export_config.format, dpi=export_config.dpi)
